@@ -128,6 +128,7 @@ class Order(Base):
     total_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     payment_method: Mapped[str] = mapped_column(String(40), default="MERCADOPAGO", nullable=False)
     payment_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    valid_day_scope: Mapped[str | None] = mapped_column(String(60), nullable=True)
     credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     qr_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     checkout_url: Mapped[str | None] = mapped_column(Text, nullable=True)

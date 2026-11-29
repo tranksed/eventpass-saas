@@ -82,11 +82,17 @@ async def _ensure_accreditation_schema_columns(conn: AsyncConnection) -> None:
         if is_pg:
             await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN IF NOT EXISTS invite_token_encrypted VARCHAR(512)"))
             await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS short_code VARCHAR(24)"))
+            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS dni_blind_index VARCHAR(64)"))
+            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS valid_day_scope VARCHAR(60)"))
         else:
             async with conn.begin_nested():
                 await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN invite_token_encrypted VARCHAR(512)"))
             async with conn.begin_nested():
                 await conn.execute(text("ALTER TABLE credentials ADD COLUMN short_code VARCHAR(24)"))
+            async with conn.begin_nested():
+                await conn.execute(text("ALTER TABLE credentials ADD COLUMN dni_blind_index VARCHAR(64)"))
+            async with conn.begin_nested():
+                await conn.execute(text("ALTER TABLE credentials ADD COLUMN valid_day_scope VARCHAR(60)"))
     except Exception:
         pass
 
@@ -99,6 +105,25 @@ def _generate_short_code(prefix: str = "EP") -> str:
     p1 = "".join(secrets.choice(SHORT_CODE_ALPHABET) for _ in range(4))
     p2 = "".join(secrets.choice(SHORT_CODE_ALPHABET) for _ in range(4))
     return f"{prefix}-{p1}-{p2}"
+
+
+def _extract_potential_dni(raw: str) -> str | None:
+    """Extract potential 8-digit Peruvian DNI from raw input or barcode scanner payload (PDF417, Code 128, MRZ)."""
+    if not raw:
+        return None
+    raw_s = raw.strip()
+    if len(raw_s) == 8 and raw_s.isdigit():
+        return raw_s
+    import re
+    m = re.search(r"\b\d{8}\b", raw_s)
+    if m:
+        return m.group(0)
+    digits = re.sub(r"\D", "", raw_s)
+    if len(digits) == 8:
+        return digits
+    if len(digits) == 9:
+        return digits[:8]
+    return None
 
 
 def create_accreditation_app(
@@ -171,7 +196,10 @@ def create_accreditation_app(
             holder_type=payload.holder_type,
             holder_ref_id=payload.holder_ref_id,
             display_name=payload.display_name,
+            company_label=payload.company_label,
             dni_last4=payload.dni_last4,
+            dni_blind_index=payload.dni_blind_index,
+            valid_day_scope=payload.valid_day_scope,
             short_code=short_code,
             entitlements_json=json.dumps(payload.entitlements),
             redeemed_json="{}",
@@ -550,6 +578,8 @@ def create_accreditation_app(
                 display_name=payload.full_name,
                 company_label=company.company_name,
                 dni_last4=dni_last4,
+                dni_blind_index=dni_idx,
+                valid_day_scope="Acceso Staff / Completo",
                 short_code=short_code,
                 entitlements_json=json.dumps(staff_entitlements),
                 redeemed_json="{}",
@@ -659,6 +689,68 @@ def create_accreditation_app(
 
         return requested_code, 0, 0
 
+    async def _resolve_credential_by_dni(
+        db: AsyncSession,
+        tenant_id: str,
+        event_id: str | None,
+        dni_digits: str,
+        role: Role,
+    ) -> Credential | None:
+        """Resolve credential by DNI across Credentials, StaffMember, and Registration Service."""
+        if not event_id:
+            return None
+        dni_idx = pii_crypto.blind_index_dni(tenant_id, event_id, dni_digits)
+        # 1. Search in Credential by dni_blind_index directly
+        q = select(Credential).where(
+            Credential.dni_blind_index == dni_idx,
+            Credential.event_id == event_id,
+        )
+        if role != Role.SUPERADMIN:
+            q = q.where(Credential.tenant_id == tenant_id)
+        cred = await db.scalar(q.order_by(Credential.created_at.desc()).limit(1))
+        if cred:
+            return cred
+
+        # 2. Search in StaffMember
+        staff_q = select(StaffMember).where(
+            StaffMember.dni_blind_index == dni_idx,
+            StaffMember.event_id == event_id,
+        )
+        if role != Role.SUPERADMIN:
+            staff_q = staff_q.where(StaffMember.tenant_id == tenant_id)
+        staff_m = await db.scalar(staff_q.order_by(StaffMember.created_at.desc()).limit(1))
+        if staff_m:
+            cred = await db.scalar(
+                select(Credential)
+                .where(Credential.holder_ref_id == staff_m.id)
+                .order_by(Credential.created_at.desc())
+                .limit(1)
+            )
+            if cred:
+                return cred
+
+        # 3. Query registration service internal endpoint
+        try:
+            import httpx
+            reg_url = getattr(cfg, "registration_service_url", "http://127.0.0.1:8001")
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(
+                    f"{reg_url}/internal/registration/events/{event_id}/credential-by-dni/{dni_idx}",
+                    headers={"X-Internal-Service-Token": cfg.internal_service_token},
+                )
+                if resp.status_code == 200:
+                    r_data = resp.json()
+                    cid = r_data.get("credential_id")
+                    if cid:
+                        found = await db.scalar(select(Credential).where(Credential.id == cid).limit(1))
+                        if found and not found.valid_day_scope and r_data.get("valid_day_scope"):
+                            found.valid_day_scope = r_data.get("valid_day_scope")
+                        return found
+        except Exception:
+            pass
+
+        return None
+
     # ------------------------------------------------------------------
     # Private Validator Module: Online Check-in + Offline Contingency
     # ------------------------------------------------------------------
@@ -699,6 +791,17 @@ def create_accreditation_app(
                 query = query.where(Credential.tenant_id == actor.tenant_id)
             cred = await db.scalar(query)
 
+            if cred is None:
+                dni_candidate = _extract_potential_dni(raw_code)
+                if dni_candidate:
+                    cred = await _resolve_credential_by_dni(
+                        db,
+                        tenant_id=actor.tenant_id,
+                        event_id=payload.event_id,
+                        dni_digits=dni_candidate,
+                        role=actor.role,
+                    )
+
         if cred is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -737,6 +840,7 @@ def create_accreditation_app(
             dni_last4=cred.dni_last4,
             holder_type=cred.holder_type,
             company_label=cred.company_label,
+            valid_day_scope=cred.valid_day_scope,
             status=cred.status,
             entitlements=entitlements,
             redeemed=redeemed,
@@ -782,9 +886,19 @@ def create_accreditation_app(
                 cred_query = cred_query.where(Credential.tenant_id == actor.tenant_id)
             found_cred = await db.scalar(cred_query)
             if found_cred is None:
+                dni_candidate = _extract_potential_dni(token_or_code)
+                if dni_candidate:
+                    found_cred = await _resolve_credential_by_dni(
+                        db,
+                        tenant_id=actor.tenant_id,
+                        event_id=payload.event_id,
+                        dni_digits=dni_candidate,
+                        role=actor.role,
+                    )
+            if found_cred is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"No se encontró ninguna credencial con el código '{token_or_code}'.",
+                    detail=f"No se encontró ninguna credencial con el código o DNI '{token_or_code}'.",
                 )
             cred_id = found_cred.id
 
@@ -872,6 +986,7 @@ def create_accreditation_app(
             holder_type=cred.holder_type,
             display_name=cred.display_name,
             company_label=cred.company_label,
+            valid_day_scope=cred.valid_day_scope,
             dni_last4=cred.dni_last4,
             entitlement_code=payload.entitlement_code,
             remaining_for_code=remaining_map.get(payload.entitlement_code, remaining_map.get(target_code, 0)),
@@ -900,6 +1015,8 @@ def create_accreditation_app(
                 holder_type=c.holder_type,
                 display_name=c.display_name,
                 company_label=c.company_label,
+                valid_day_scope=c.valid_day_scope,
+                dni_blind_index=c.dni_blind_index,
                 dni_last4=c.dni_last4,
                 status=c.status,
                 short_code=c.short_code,

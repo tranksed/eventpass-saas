@@ -85,6 +85,8 @@ class Credential(Base):
     display_name: Mapped[str] = mapped_column(String(150), nullable=False)
     company_label: Mapped[str | None] = mapped_column(String(160), nullable=True)
     dni_last4: Mapped[str] = mapped_column(String(8), nullable=False)
+    dni_blind_index: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    valid_day_scope: Mapped[str | None] = mapped_column(String(60), nullable=True)
     short_code: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
     entitlements_json: Mapped[str] = mapped_column(Text, nullable=False)
     redeemed_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)

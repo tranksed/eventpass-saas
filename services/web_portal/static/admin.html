@@ -681,7 +681,7 @@
             <div class="col-lg-5">
               <div class="ep-card p-3 h-100">
                 <h5 class="h6 fw-bold mb-2">1. Plantilla Oficial</h5>
-                <p class="small text-secondary">Columnas: <code>dni</code>, <code>full_name</code>, <code>email</code>, <code>item_code</code>.</p>
+                <p class="small text-secondary">Columnas: <code>dni</code>, <code>full_name</code>, <code>dia_valido</code> (ej. Sábado, Domingo, Full Pass), <code>rol_empresa</code>, <code>item_code</code>, <code>email</code>.</p>
                 <button class="btn btn-outline-info btn-sm" onclick="downloadBulkTemplate()"><i class="bi bi-download me-1"></i>Descargar .xlsx</button>
               </div>
             </div>
@@ -2172,6 +2172,7 @@
             <td>
               <div class="small fw-semibold text-light">${EP.escapeHtml(t.item_name)}</div>
               <span class="badge text-bg-dark border border-secondary" style="font-size:0.7rem;">${t.item_type}</span>
+              ${t.valid_day_scope ? `<span class="badge text-bg-warning text-dark ms-1" style="font-size:0.7rem;"><i class="bi bi-calendar-check me-1"></i>${EP.escapeHtml(t.valid_day_scope)}</span>` : ''}
             </td>
             <td>${shortCodeHtml}</td>
             <td><span class="badge ${issueBadge}">${EP.escapeHtml(t.issue_status)}</span></td>

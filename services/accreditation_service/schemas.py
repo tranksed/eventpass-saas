@@ -61,6 +61,9 @@ class IssueInternalCredentialRequest(StrictModel):
     holder_ref_id: str = Field(min_length=1, max_length=36)
     display_name: str = Field(min_length=1, max_length=150)
     dni_last4: str = Field(min_length=4, max_length=8)
+    dni_blind_index: str | None = Field(default=None, max_length=64)
+    valid_day_scope: str | None = Field(default=None, max_length=60)
+    company_label: str | None = Field(default=None, max_length=160)
     short_code: str | None = Field(default=None, max_length=24)
     entitlements: dict[str, int] = Field(min_length=1)
     expires_at: datetime
@@ -69,6 +72,7 @@ class IssueInternalCredentialRequest(StrictModel):
 class CheckInRequest(StrictModel):
     qr_token: str = Field(default="", max_length=4096)
     code: str | None = Field(default=None, max_length=4096)
+    event_id: str | None = Field(default=None, max_length=36)
     entitlement_code: str = Field(default="ENTRY", min_length=1, max_length=40)
     gate_id: str = Field(default="MAIN_GATE", min_length=1, max_length=64)
     device_id: str = Field(default="SCANNER_01", min_length=1, max_length=120)
@@ -90,6 +94,7 @@ class CredentialLookupResponse(BaseModel):
     dni_last4: str
     holder_type: str
     company_label: str | None = None
+    valid_day_scope: str | None = None
     status: str
     entitlements: dict[str, int]
     redeemed: dict[str, int]
@@ -106,6 +111,7 @@ class CheckInResponse(BaseModel):
     holder_type: str
     display_name: str
     company_label: str | None = None
+    valid_day_scope: str | None = None
     dni_last4: str
     entitlement_code: str
     remaining_for_code: int
@@ -118,6 +124,8 @@ class OfflineCredentialSnapshot(BaseModel):
     holder_type: str
     display_name: str
     company_label: str | None = None
+    valid_day_scope: str | None = None
+    dni_blind_index: str | None = None
     dni_last4: str
     status: str
     short_code: str | None = None

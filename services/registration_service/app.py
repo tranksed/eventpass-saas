@@ -117,6 +117,7 @@ from shared_kernel.security import (
     Role,
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiterMiddleware,
+    make_internal_service_dependency,
     make_role_dependency,
 )
 
@@ -181,6 +182,7 @@ async def _ensure_schema_columns(conn) -> None:
         ("orders", "payment_method", "VARCHAR(40) NOT NULL DEFAULT 'MERCADOPAGO'"),
         ("orders", "checkout_url", "TEXT"),
         ("orders", "gateway_response_json", "TEXT"),
+        ("orders", "valid_day_scope", "VARCHAR(60)"),
         ("catalog_items", "artist_name", "VARCHAR(120) NOT NULL DEFAULT ''"),
         ("catalog_items", "interaction_type", "VARCHAR(40) NOT NULL DEFAULT ''"),
         ("catalog_items", "description", "VARCHAR(255) NOT NULL DEFAULT ''"),
@@ -251,6 +253,7 @@ def create_registration_app(
     )
     require_superadmin = make_role_dependency(lambda: jwt_pub_key, Role.SUPERADMIN)
     require_admin_or_superadmin = make_role_dependency(lambda: jwt_pub_key, Role.SUPERADMIN, Role.ADMIN)
+    require_internal = make_internal_service_dependency(lambda: cfg.internal_service_token)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -274,6 +277,9 @@ def create_registration_app(
         order_id: str | None,
         entitlements: dict[str, int],
         short_code: str | None = None,
+        dni_blind_index: str | None = None,
+        valid_day_scope: str | None = None,
+        company_label: str | None = None,
     ) -> tuple[str, str]:
         payload = {
             "tenant_id": event.tenant_id,
@@ -282,7 +288,10 @@ def create_registration_app(
             "holder_type": "PARTICIPANT",
             "holder_ref_id": holder_ref_id,
             "display_name": display_name,
+            "company_label": company_label,
             "dni_last4": dni_last4,
+            "dni_blind_index": dni_blind_index,
+            "valid_day_scope": valid_day_scope,
             "short_code": short_code,
             "entitlements": entitlements,
             "expires_at": _as_utc(event.ends_at).isoformat(),
@@ -384,6 +393,8 @@ def create_registration_app(
         source: str,
         promoter_id: str | None = None,
         enforce_dni_limit: bool = True,
+        valid_day_scope: str | None = None,
+        company_label: str | None = None,
     ) -> tuple[Order, str, str]:
         """Shared helper to atomically reserve 1 unit and issue a nominative QR (codes, guestlist, bulk)."""
         normalized_dni = normalize_dni(raw_dni)
@@ -443,6 +454,7 @@ def create_registration_app(
                 total_cents=0,
                 payment_method=source,
                 payment_reference=f"{source}-{secrets.token_hex(6).upper()}",
+                valid_day_scope=valid_day_scope,
                 expires_at=now + timedelta(minutes=10),
                 paid_at=now,
             )
@@ -465,12 +477,15 @@ def create_registration_app(
                 entitlements[catalog_item.interaction_type] = 1
 
             cred_id, qr_token = await _issue_participant_qr(
-                event,
-                full_name,
-                dni_last4,
-                participant.id,
-                order.id,
-                entitlements,
+                event=event,
+                display_name=full_name,
+                dni_last4=dni_last4,
+                holder_ref_id=participant.id,
+                order_id=order.id,
+                entitlements=entitlements,
+                dni_blind_index=dni_idx,
+                valid_day_scope=valid_day_scope,
+                company_label=company_label,
             )
             order.credential_id = cred_id
             order.qr_token = qr_token
@@ -480,6 +495,42 @@ def create_registration_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": cfg.service_name}
+
+    @app.get("/internal/registration/events/{event_id}/credential-by-dni/{dni_blind_index}")
+    async def get_credential_by_dni_internal(
+        event_id: str,
+        dni_blind_index: str,
+        _: None = Depends(require_internal),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Lookup participant's issued credential and valid day scope by DNI blind index."""
+        part = await db.scalar(
+            select(Participant).where(
+                Participant.event_id == event_id,
+                Participant.dni_blind_index == dni_blind_index,
+            )
+        )
+        if part is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found.")
+
+        order = await db.scalar(
+            select(Order)
+            .where(
+                Order.participant_id == part.id,
+                Order.event_id == event_id,
+                Order.status.in_(["PAID", "COMPLIMENTARY"]),
+                Order.credential_id.is_not(None),
+            )
+            .order_by(Order.created_at.desc())
+        )
+        if order is None or not order.credential_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active credential found for participant.")
+
+        return {
+            "credential_id": order.credential_id,
+            "order_id": order.id,
+            "valid_day_scope": order.valid_day_scope,
+        }
 
     # ------------------------------------------------------------------
     # Events & Catalog Items
@@ -2314,8 +2365,10 @@ def create_registration_app(
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Asistentes"
-        ws.append(["dni", "full_name", "email", "item_code"])
-        ws.append(["71112222", "Ejemplo Asistente 1", "asistente1@example.com", "ENTRY"])
+        ws.append(["dni", "full_name", "dia_valido", "rol_empresa", "item_code", "email"])
+        ws.append(["71112222", "Ejemplo Asistente Sábado", "Sábado", "Prensa / Stand 01", "ENTRY", "asistente1@example.com"])
+        ws.append(["73334444", "Ejemplo Asistente Domingo", "Domingo", "Seguridad Puerta", "ENTRY", "asistente2@example.com"])
+        ws.append(["75556666", "Ejemplo Staff Full Pass", "Full Pass", "Staff General", "ENTRY", "asistente3@example.com"])
         buf = io.BytesIO()
         wb.save(buf)
         return Response(
@@ -2323,6 +2376,12 @@ def create_registration_app(
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": 'attachment; filename="plantilla_envio_masivo.xlsx"'},
         )
+
+    def _extract_alias(row: dict[str, str], aliases: list[str]) -> str | None:
+        for a in aliases:
+            if a in row and row[a]:
+                return row[a].strip()
+        return None
 
     async def _run_bulk_job(job_id: str, event_id: str, rows: list[dict[str, str]]) -> None:
         async with session_factory() as db:
@@ -2340,9 +2399,11 @@ def create_registration_app(
             for idx, r in enumerate(rows, start=1):
                 code_key = (r.get("item_code") or "ENTRY").strip().upper()
                 item = item_by_code.get(code_key)
+                if item is None and items:
+                    item = items[0]
                 if item is None:
                     job.failed_rows += 1
-                    report.append({"row": idx, "status": "FAILED", "reason": f"Unknown item_code '{code_key}'"})
+                    report.append({"row": idx, "status": "FAILED", "reason": f"Unknown item_code '{code_key}' and no items available"})
                 else:
                     try:
                         _, cred_id, _ = await _issue_complimentary_pass(
@@ -2351,9 +2412,11 @@ def create_registration_app(
                             catalog_item=item,
                             raw_dni=r["dni"],
                             full_name=r["full_name"],
-                            email=r["email"],
+                            email=r.get("email") or "sin-correo@eventpass.local",
                             source="BULK",
                             enforce_dni_limit=False,
+                            valid_day_scope=r.get("dia_valido"),
+                            company_label=r.get("rol_empresa"),
                         )
                         job.succeeded_rows += 1
                         report.append({"row": idx, "status": "SENT", "credential_id": cred_id})
@@ -2381,6 +2444,13 @@ def create_registration_app(
         fname = (file.filename or "import.csv").lower()
         parsed_rows: list[dict[str, str]] = []
 
+        dni_aliases = ["dni", "documento", "doc", "identificacion", "cedula"]
+        name_aliases = ["full_name", "nombre", "nombres", "nombre_completo", "apellidos", "nombre y apellido"]
+        email_aliases = ["email", "correo", "mail"]
+        item_aliases = ["item_code", "item", "codigo", "codigo_item", "tipo_entrada", "entrada"]
+        day_aliases = ["dia_valido", "dia", "dia valido", "dia_ingreso", "fecha", "fecha_valida", "valid_day", "scope"]
+        role_aliases = ["rol_empresa", "rol", "empresa", "cargo", "organizacion", "company", "role"]
+
         if fname.endswith(".xlsx"):
             wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True)
             ws = wb.active
@@ -2390,13 +2460,17 @@ def create_registration_app(
                 if not vals or not any(vals):
                     continue
                 row_dict = {headers[i]: str(vals[i] or "").strip() for i in range(min(len(headers), len(vals)))}
-                if row_dict.get("dni") and row_dict.get("full_name"):
+                dni_val = _extract_alias(row_dict, dni_aliases)
+                name_val = _extract_alias(row_dict, name_aliases)
+                if dni_val and name_val:
                     parsed_rows.append(
                         {
-                            "dni": row_dict["dni"],
-                            "full_name": row_dict["full_name"],
-                            "email": row_dict.get("email") or "sin-correo@eventpass.local",
-                            "item_code": row_dict.get("item_code") or "ENTRY",
+                            "dni": dni_val,
+                            "full_name": name_val,
+                            "email": _extract_alias(row_dict, email_aliases) or "sin-correo@eventpass.local",
+                            "item_code": _extract_alias(row_dict, item_aliases) or "ENTRY",
+                            "dia_valido": _extract_alias(row_dict, day_aliases) or None,
+                            "rol_empresa": _extract_alias(row_dict, role_aliases) or None,
                         }
                     )
         else:
@@ -2404,13 +2478,17 @@ def create_registration_app(
             reader = csv.DictReader(text_stream)
             for r in reader:
                 norm = {k.strip().lower(): (v or "").strip() for k, v in r.items() if k}
-                if norm.get("dni") and norm.get("full_name"):
+                dni_val = _extract_alias(norm, dni_aliases)
+                name_val = _extract_alias(norm, name_aliases)
+                if dni_val and name_val:
                     parsed_rows.append(
                         {
-                            "dni": norm["dni"],
-                            "full_name": norm["full_name"],
-                            "email": norm.get("email") or "sin-correo@eventpass.local",
-                            "item_code": norm.get("item_code") or "ENTRY",
+                            "dni": dni_val,
+                            "full_name": name_val,
+                            "email": _extract_alias(norm, email_aliases) or "sin-correo@eventpass.local",
+                            "item_code": _extract_alias(norm, item_aliases) or "ENTRY",
+                            "dia_valido": _extract_alias(norm, day_aliases) or None,
+                            "rol_empresa": _extract_alias(norm, role_aliases) or None,
                         }
                     )
 
@@ -3209,6 +3287,7 @@ def create_registration_app(
                     "scanned_at": scan_info.get("scanned_at"),
                     "gate_id": scan_info.get("gate_id"),
                     "created_at": _as_utc(ord_obj.created_at).isoformat(),
+                    "valid_day_scope": getattr(ord_obj, "valid_day_scope", None),
                     "qr_token": ord_obj.qr_token,
                     "amount_cents": ord_obj.total_cents,
                 }
@@ -3304,6 +3383,7 @@ def create_registration_app(
                     "scanned_at": _as_utc(cc.redeemed_at).isoformat() if cc.redeemed_at else None,
                     "gate_id": "ONLINE_REDEMPTION" if is_scanned else None,
                     "created_at": _as_utc(cc.created_at).isoformat(),
+                    "valid_day_scope": getattr(cc, "valid_day", None),
                     "qr_token": "",
                     "amount_cents": 0,
                 }
@@ -3330,6 +3410,7 @@ def create_registration_app(
                     "scanned_at": stf.get("scanned_at"),
                     "gate_id": stf.get("gate_id"),
                     "created_at": stf.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                    "valid_day_scope": stf.get("valid_day_scope"),
                     "qr_token": stf.get("qr_token", ""),
                     "amount_cents": 0,
                 }

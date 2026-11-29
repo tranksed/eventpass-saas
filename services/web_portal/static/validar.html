@@ -112,17 +112,17 @@
 
             <div class="mb-3">
               <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small mb-0 fw-semibold">Escaneo de QR o Código Corto Manual</label>
+                <label class="form-label small mb-0 fw-semibold">Escaneo de QR, Código de Barras DNI o Entrada Manual</label>
                 <button class="btn btn-link btn-sm p-0 text-info text-decoration-none" onclick="loadLastGeneratedQr()">Cargar último QR emitido</button>
               </div>
               <div class="input-group">
-                <input type="text" id="valQrInput" class="form-control mono" placeholder="Apunta la cámara o escribe código (ej. EP-9F4K-2B7A o TICK-0001)" onkeydown="if(event.key==='Enter') lookupAndPreview()">
+                <input type="text" id="valQrInput" class="form-control mono" placeholder="Escanea QR, código de barras del DNI o escribe DNI (8 dígitos)..." onkeydown="if(event.key==='Enter') lookupAndPreview()">
                 <button class="btn btn-primary fw-semibold px-3" id="btnLookup" onclick="lookupAndPreview()">
                   <i class="bi bi-search me-1"></i>Buscar / Inspeccionar
                 </button>
               </div>
               <div class="form-text small text-secondary">
-                En caso la cámara no lea el QR por brillo o papel arrugado, ingresa los 8-10 caracteres del código corto impreso en el ticket.
+                Permite escanear el QR digital/físico, el código de barras PDF417 del DNI, o digitar directamente el DNI de 8 dígitos del asistente/staff.
               </div>
             </div>
 
@@ -384,6 +384,13 @@
               <div class="text-secondary small">Titular / Identificación:</div>
               <div class="h5 fw-bold text-white mb-0">${EP.escapeHtml(res.display_name)} <span class="badge text-bg-dark border border-secondary text-secondary ms-1">DNI: ****${EP.escapeHtml(res.dni_last4)}</span></div>
               <div class="small text-info">${EP.escapeHtml(res.holder_type)}${res.company_label ? ` · <span class="text-white">${EP.escapeHtml(res.company_label)}</span>` : ""}</div>
+              ${res.valid_day_scope ? `
+                <div class="mt-2">
+                  <span class="badge text-bg-warning text-dark fs-6 px-3 py-1 fw-bold shadow-sm">
+                    <i class="bi bi-calendar-check me-1"></i>DÍA AUTORIZADO: ${EP.escapeHtml(res.valid_day_scope.toUpperCase())}
+                  </span>
+                </div>
+              ` : ""}
             </div>
             <div class="mb-3">
               <div class="text-secondary small mb-1">Beneficios / Accesos de la Credencial:</div>
@@ -506,6 +513,7 @@
       const tokenOrCode = pendingValidationCode || document.getElementById("valQrInput").value.trim();
       const entitlement = document.getElementById("valEntitlement").value;
       const gateId = document.getElementById("valGateId").value;
+      const eventId = document.getElementById("valEventSelect").value;
       if (!tokenOrCode) return showScanBanner("warn", "Sin código", "Selecciona una credencial para validar.");
 
       const btn = document.getElementById("btnConfirmCheckIn");
@@ -518,7 +526,7 @@
         try {
           const res = await EP.api("/api/v1/accreditation/check-in", {
             method: "POST",
-            body: JSON.stringify({ code: tokenOrCode, qr_token: tokenOrCode, entitlement_code: entitlement, gate_id: gateId }),
+            body: JSON.stringify({ code: tokenOrCode, qr_token: tokenOrCode, entitlement_code: entitlement, gate_id: gateId, event_id: eventId }),
           });
           scansCount += 1;
           refreshUI();
@@ -526,6 +534,7 @@
           showScanBanner("ok", "ACCESO APROBADO",
             `Titular: ${res.display_name} (${res.dni_last4}) · ${res.holder_type}` +
             (res.company_label ? `\nEmpresa: ${res.company_label}` : "") +
+            (res.valid_day_scope ? `\nDía Autorizado: ${res.valid_day_scope}` : "") +
             `\nCódigo: ${res.short_code || "-"}` +
             `\nBeneficio redimido: ${res.entitlement_code} · Restantes: ${JSON.stringify(res.all_remaining)}`
           );
@@ -728,13 +737,17 @@
         if (camBtn) camBtn.innerHTML = '<i class="bi bi-stop-circle text-danger me-1"></i>Detener';
         await video.play();
 
-        // Detector nativo si existe (Chrome Android)
+        // Detector nativo si existe (Chrome Android: soporta QR y códigos de barras de DNI como PDF417/Code128)
         let nativeDetector = null;
         if ("BarcodeDetector" in window) {
           try {
-            nativeDetector = new BarcodeDetector({ formats: ["qr_code"] });
+            nativeDetector = new BarcodeDetector({ formats: ["qr_code", "pdf417", "code_128", "code_39"] });
           } catch (e) {
-            nativeDetector = null;
+            try {
+              nativeDetector = new BarcodeDetector({ formats: ["qr_code"] });
+            } catch (e2) {
+              nativeDetector = null;
+            }
           }
         }
 

@@ -778,3 +778,68 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                     )
                     assert lookup_again.status_code == 200
                     assert lookup_again.json()["can_redeem"] is False
+
+                # 7. Peruvian DNI & Barcode Scanner Lookup with Authorized Day (dia_valido)
+                pii_crypto = PIIEncryptor(accred_settings.pii_master_key_b64, accred_settings.dni_blind_index_pepper)
+                async with AsyncClient(transport=ASGITransport(app=accred_app), base_url="http://test") as accred_client:
+                    dni_sample = "74123456"
+                    dni_idx = pii_crypto.blind_index_dni("tenant-thermal", event_id, dni_sample)
+                    dni_issue = await accred_client.post(
+                        "/internal/accreditation/credentials/issue",
+                        json={
+                            "tenant_id": "tenant-thermal",
+                            "event_id": event_id,
+                            "order_id": None,
+                            "holder_type": "STAFF",
+                            "holder_ref_id": "staff-dni-001",
+                            "display_name": "Carlos Mendoza",
+                            "company_label": "Stand Oficial ComicCon",
+                            "dni_last4": "3456",
+                            "dni_blind_index": dni_idx,
+                            "valid_day_scope": "Sábado",
+                            "short_code": "STF-7412",
+                            "entitlements": {"ENTRY": 1, "STAFF_ACCESS": 1},
+                            "expires_at": (now + timedelta(days=2)).isoformat(),
+                        },
+                        headers={"X-Internal-Service-Token": accred_settings.internal_service_token},
+                    )
+                    assert dni_issue.status_code == 201
+
+                    # 7.1 Pre-validation lookup passing raw 8-digit DNI
+                    dni_lookup = await accred_client.post(
+                        "/api/v1/accreditation/lookup-credential",
+                        json={"code": dni_sample, "event_id": event_id},
+                        headers=headers,
+                    )
+                    assert dni_lookup.status_code == 200, dni_lookup.text
+                    dni_data = dni_lookup.json()
+                    assert dni_data["found"] is True
+                    assert dni_data["display_name"] == "Carlos Mendoza"
+                    assert dni_data["company_label"] == "Stand Oficial ComicCon"
+                    assert dni_data["valid_day_scope"] == "Sábado"
+                    assert dni_data["can_redeem"] is True
+
+                    # 7.2 Pre-validation lookup passing raw 2D barcode payload (e.g. scanner text containing DNI)
+                    scanner_payload = f"PE|DNI|{dni_sample}|MENDOZA|CARLOS"
+                    barcode_lookup = await accred_client.post(
+                        "/api/v1/accreditation/lookup-credential",
+                        json={"code": scanner_payload, "event_id": event_id},
+                        headers=headers,
+                    )
+                    assert barcode_lookup.status_code == 200, barcode_lookup.text
+                    assert barcode_lookup.json()["valid_day_scope"] == "Sábado"
+
+                    # 7.3 Door admission check-in via DNI
+                    dni_checkin = await accred_client.post(
+                        "/api/v1/accreditation/check-in",
+                        json={
+                            "code": dni_sample,
+                            "event_id": event_id,
+                            "entitlement_code": "ENTRY",
+                            "gate_id": "PUERTA_STAFF",
+                        },
+                        headers=headers,
+                    )
+                    assert dni_checkin.status_code == 200, dni_checkin.text
+                    assert dni_checkin.json()["outcome"] == "GRANTED"
+                    assert dni_checkin.json()["valid_day_scope"] == "Sábado"
