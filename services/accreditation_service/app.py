@@ -115,9 +115,18 @@ def _extract_potential_dni(raw: str) -> str | None:
     if len(raw_s) == 8 and raw_s.isdigit():
         return raw_s
     import re
-    m = re.search(r"\b\d{8}\b", raw_s)
+    # Check for Peruvian MRZ prefix "PER" followed by 8 digits
+    m_per = re.search(r"PER(\d{8})", raw_s, re.IGNORECASE)
+    if m_per:
+        return m_per.group(1)
+    # Match any isolated 8-digit sequence (not surrounded by other digits)
+    m = re.search(r"(?<!\d)\d{8}(?!\d)", raw_s)
     if m:
         return m.group(0)
+    # Check if raw string begins with 8 digits
+    m_start = re.match(r"^(\d{8})", raw_s)
+    if m_start:
+        return m_start.group(1)
     digits = re.sub(r"\D", "", raw_s)
     if len(digits) == 8:
         return digits
@@ -786,6 +795,7 @@ def create_accreditation_app(
                 (func.upper(Credential.short_code) == clean_code)
                 | (Credential.holder_ref_id == raw_code)
                 | (Credential.id == raw_code)
+                | (func.upper(Credential.display_name).like(f"%#{clean_code}%"))
             )
             if actor.role != Role.SUPERADMIN:
                 query = query.where(Credential.tenant_id == actor.tenant_id)
@@ -881,6 +891,7 @@ def create_accreditation_app(
                 (func.upper(Credential.short_code) == clean_code)
                 | (Credential.holder_ref_id == token_or_code)
                 | (Credential.id == token_or_code)
+                | (func.upper(Credential.display_name).like(f"%#{clean_code}%"))
             )
             if actor.role != Role.SUPERADMIN:
                 cred_query = cred_query.where(Credential.tenant_id == actor.tenant_id)

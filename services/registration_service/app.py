@@ -189,6 +189,7 @@ async def _ensure_schema_columns(conn) -> None:
         ("courtesy_codes", "expires_at", "TIMESTAMP WITH TIME ZONE" if is_pg else "DATETIME"),
         ("courtesy_codes", "valid_day", "VARCHAR(40) NOT NULL DEFAULT ''"),
         ("promoters", "is_active", "BOOLEAN NOT NULL DEFAULT TRUE" if is_pg else "BOOLEAN NOT NULL DEFAULT 1"),
+        ("physical_tickets", "security_code", "VARCHAR(32)"),
     ]
     for table, col, col_def in alter_columns:
         try:
@@ -1972,6 +1973,11 @@ def create_registration_app(
 
         for seq in range(payload.start_sequence, end_seq + 1):
             t_num = f"{batch.prefix}-{seq:04d}"
+            # Cryptographically secure random validation code (e.g. TK-8F92-4B7C)
+            # High entropy, human-readable, safe against sequential guessing
+            p1 = secrets.token_hex(2).upper()
+            p2 = secrets.token_hex(2).upper()
+            sec_code = f"TK-{p1}-{p2}"
             ticket_id = str(uuid.uuid4())
             cid, qr_tok = await _issue_participant_qr(
                 event=event,
@@ -1980,7 +1986,7 @@ def create_registration_app(
                 holder_ref_id=ticket_id,
                 order_id=None,
                 entitlements=batch_entitlements,
-                short_code=t_num,
+                short_code=sec_code,
             )
             pt = PhysicalTicket(
                 id=ticket_id,
@@ -1990,6 +1996,7 @@ def create_registration_app(
                 catalog_item_id=item.id,
                 sequence_number=seq,
                 ticket_number=t_num,
+                security_code=sec_code,
                 credential_id=cid,
                 qr_token=qr_tok,
                 status="ISSUED",
@@ -2070,6 +2077,8 @@ def create_registration_app(
                 id=t.id,
                 sequence_number=t.sequence_number,
                 ticket_number=t.ticket_number,
+                security_code=getattr(t, "security_code", None) or t.ticket_number,
+                short_code=getattr(t, "security_code", None) or scan_status_map.get(t.credential_id, {}).get("short_code") or t.ticket_number,
                 credential_id=t.credential_id,
                 qr_token=t.qr_token,
                 status=t.status,
@@ -3317,7 +3326,8 @@ def create_registration_app(
                 item_label = b_item.name if b_item else (b.batch_name if b else "Entrada Física")
                 scan_info = scan_status.get(pt.credential_id or "", {})
                 is_scanned = bool(scan_info.get("is_redeemed", False))
-                short_code = pt.ticket_number or scan_info.get("short_code") or f"TICK-{pt.sequence_number:04d}"
+                sec_val = getattr(pt, "security_code", None)
+                short_code = sec_val or scan_info.get("short_code") or pt.ticket_number
 
                 all_tickets.append(
                     {

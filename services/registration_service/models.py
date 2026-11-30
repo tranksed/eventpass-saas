@@ -377,6 +377,7 @@ class PhysicalTicket(Base):
     )
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)
     ticket_number: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    security_code: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     credential_id: Mapped[str] = mapped_column(String(36), nullable=False)
     qr_token: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="ISSUED", nullable=False)

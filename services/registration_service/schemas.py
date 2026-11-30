@@ -242,6 +242,8 @@ class PhysicalTicketResponse(BaseModel):
     id: str
     sequence_number: int
     ticket_number: str
+    security_code: str | None = None
+    short_code: str | None = None
     credential_id: str
     qr_token: str
     status: str

@@ -136,17 +136,20 @@
             <div id="previewCard" class="d-none mt-3 p-3 rounded-3 border bg-dark"></div>
 
             <!-- Responsive Mobile-Ready Scanner Viewport -->
-            <div id="cameraScannerContainer" class="d-none mt-3 position-relative overflow-hidden rounded-3 border border-info bg-black text-center" style="min-height: 260px; max-height: 380px;">
-              <video id="qrVideo" playsinline webkit-playsinline muted class="w-100 h-100" style="object-fit: cover; max-height: 360px;"></video>
+            <div id="cameraScannerContainer" class="d-none mt-3 position-relative overflow-hidden rounded-3 border border-info bg-black text-center" style="min-height: 280px; max-height: 420px;">
+              <video id="qrVideo" playsinline webkit-playsinline muted class="w-100 h-100" style="object-fit: cover; max-height: 400px;"></video>
               <div class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center" style="pointer-events: none;">
-                <div style="width: 220px; height: 220px; border: 2px dashed #00e5ff; border-radius: 16px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); position: relative;">
+                <div style="width: 280px; height: 180px; border: 2px dashed #00e5ff; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); position: relative;">
                   <div style="position: absolute; top: 0; left: 0; right: 0; height: 2px; background: #00ff88; box-shadow: 0 0 8px #00ff88; animation: ep-scanline 2s infinite alternate;"></div>
                 </div>
                 <div class="badge bg-dark bg-opacity-75 text-info mt-3 px-3 py-1 border border-info border-opacity-50">
-                  <i class="bi bi-qr-code-scan me-1"></i> Apunta la cámara al código QR
+                  <i class="bi bi-upc-scan me-1"></i> Apunta al QR o Código de Barras (DNI / Ticket)
                 </div>
               </div>
               <div class="position-absolute top-0 end-0 p-2 d-flex gap-2" style="z-index: 10;">
+                <button type="button" id="btnTorchToggle" class="btn btn-sm btn-dark bg-opacity-75 text-warning border border-secondary" onclick="toggleTorch()" title="Encender Linterna / Flash">
+                  <i class="bi bi-lightning-fill"></i>
+                </button>
                 <button type="button" class="btn btn-sm btn-dark bg-opacity-75 text-white border border-secondary" onclick="switchCameraFacing()" title="Cambiar cámara">
                   <i class="bi bi-arrow-repeat"></i>
                 </button>
@@ -206,8 +209,14 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="/static/shared.js?v=3"></script>
+  <script src="/static/zxing.min.js"></script>
   <script src="/static/jsqr.min.js"></script>
   <script>
+    if (typeof ZXing === "undefined") {
+      const sz = document.createElement("script");
+      sz.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+      document.head.appendChild(sz);
+    }
     if (typeof jsQR === "undefined") {
       const s = document.createElement("script");
       s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js";
@@ -667,7 +676,34 @@
     let cameraAnimationId = null;
     let currentFacingMode = "environment";
 
+    let zxingReader = null;
+    let isTorchOn = false;
+
+    async function toggleTorch() {
+      if (!cameraStream) return;
+      const track = cameraStream.getVideoTracks()[0];
+      if (!track) return;
+      const capabilities = (typeof track.getCapabilities === "function") ? track.getCapabilities() : {};
+      if (!capabilities.torch) {
+        return EP.toast("Linterna no disponible en este dispositivo/navegador.");
+      }
+      isTorchOn = !isTorchOn;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: isTorchOn }] });
+        const btn = document.getElementById("btnTorchToggle");
+        if (btn) {
+          btn.className = `btn btn-sm ${isTorchOn ? "btn-warning text-dark fw-bold" : "btn-dark bg-opacity-75 text-warning border border-secondary"}`;
+        }
+      } catch (e) {
+        EP.toast("No se pudo alternar la linterna.");
+      }
+    }
+
     function stopCamera() {
+      if (zxingReader) {
+        try { zxingReader.reset(); } catch (e) {}
+        zxingReader = null;
+      }
       if (cameraAnimationId) {
         cancelAnimationFrame(cameraAnimationId);
         cameraAnimationId = null;
@@ -676,14 +712,15 @@
         cameraStream.getTracks().forEach(t => t.stop());
         cameraStream = null;
       }
+      isTorchOn = false;
       const video = document.getElementById("qrVideo");
-      if (video) {
-        video.srcObject = null;
-      }
+      if (video) video.srcObject = null;
       const container = document.getElementById("cameraScannerContainer");
       if (container) container.classList.add("d-none");
       const camBtn = document.getElementById("camToggleBtn");
-      if (camBtn) camBtn.innerHTML = '<i class="bi bi-camera-video me-1"></i>Cámara';
+      if (camBtn) camBtn.innerHTML = '<i class="bi bi-camera-video me-1"></i>Activar Cámara del Celular / Tablet';
+      const torchBtn = document.getElementById("btnTorchToggle");
+      if (torchBtn) torchBtn.className = "btn btn-sm btn-dark bg-opacity-75 text-warning border border-secondary";
     }
 
     async function toggleCamera() {
@@ -715,18 +752,19 @@
 
       try {
         let stream;
+        const videoConstraints = {
+          facingMode: { ideal: currentFacingMode },
+          width: { ideal: 1920, min: 1280 },
+          height: { ideal: 1080, min: 720 },
+          advanced: [{ focusMode: "continuous" }]
+        };
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: currentFacingMode },
-              width: { ideal: 1280 },
-              height: { ideal: 720 }
-            },
+            video: videoConstraints,
             audio: false
           });
         } catch (constraintErr) {
-          // Si el constraint de facingMode falla en algún terminal, fallback a cámara predeterminada
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: currentFacingMode }, audio: false });
         }
 
         cameraStream = stream;
@@ -737,48 +775,77 @@
         if (camBtn) camBtn.innerHTML = '<i class="bi bi-stop-circle text-danger me-1"></i>Detener';
         await video.play();
 
-        // Detector nativo si existe (Chrome Android: soporta QR y códigos de barras de DNI como PDF417/Code128)
+        let isScanning = true;
+
+        const onCodeDetected = async (rawCode) => {
+          if (!isScanning) return;
+          isScanning = false;
+          stopCamera();
+          document.getElementById("valQrInput").value = rawCode.trim();
+          await previewCredential(rawCode.trim());
+        };
+
+        // 1. Motor Multi-Formato ZXing (Decodifica QR, PDF417 de DNI, Code 128 y Code 39)
+        if (typeof ZXing !== "undefined" && ZXing.BrowserMultiFormatReader) {
+          try {
+            const hints = new Map();
+            const formats = [
+              ZXing.BarcodeFormat.QR_CODE,
+              ZXing.BarcodeFormat.PDF_417,
+              ZXing.BarcodeFormat.CODE_128,
+              ZXing.BarcodeFormat.CODE_39,
+              ZXing.BarcodeFormat.EAN_13,
+              ZXing.BarcodeFormat.UPC_A
+            ];
+            hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
+            hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+            zxingReader = new ZXing.BrowserMultiFormatReader(hints);
+            zxingReader.decodeFromStream(stream, video, (result, err) => {
+              if (result && isScanning) {
+                const txt = result.getText();
+                if (txt) {
+                  onCodeDetected(txt);
+                }
+              }
+            });
+          } catch (zxErr) {
+            console.warn("ZXing init warning:", zxErr);
+          }
+        }
+
+        // 2. BarcodeDetector nativo de hardware (Chrome Android)
         let nativeDetector = null;
         if ("BarcodeDetector" in window) {
           try {
             nativeDetector = new BarcodeDetector({ formats: ["qr_code", "pdf417", "code_128", "code_39"] });
           } catch (e) {
-            try {
-              nativeDetector = new BarcodeDetector({ formats: ["qr_code"] });
-            } catch (e2) {
-              nativeDetector = null;
-            }
+            try { nativeDetector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e2) {}
           }
         }
 
-        // Canvas auxiliar para jsQR (universal para todos los celulares: iPhone iOS Safari, Android, etc.)
+        // 3. Loop auxiliar por requestAnimationFrame para BarcodeDetector nativo y jsQR
         const canvas = document.createElement("canvas");
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-
-        let isScanning = true;
         let lastScanTime = 0;
 
         const scanFrame = async (timestamp) => {
           if (!cameraStream || !isScanning) return;
 
           if (video.readyState >= 2 && video.videoWidth > 0) {
-            // Escaneo cada ~90ms para no saturar CPU/batería móvil
-            if (timestamp - lastScanTime > 90) {
+            if (timestamp - lastScanTime > 120) {
               lastScanTime = timestamp;
-              let detectedQr = null;
+              let detected = null;
 
-              // 1. Intentar con BarcodeDetector nativo si está disponible
               if (nativeDetector) {
                 try {
                   const codes = await nativeDetector.detect(video);
                   if (codes && codes.length > 0) {
-                    detectedQr = codes[0].rawValue;
+                    detected = codes[0].rawValue;
                   }
                 } catch (e) {}
               }
 
-              // 2. Si no o falló, procesar con jsQR universal por canvas
-              if (!detectedQr && typeof jsQR === "function") {
+              if (!detected && typeof jsQR === "function") {
                 canvas.width = video.videoWidth;
                 canvas.height = video.videoHeight;
                 ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -787,15 +854,12 @@
                   inversionAttempts: "dontInvert"
                 });
                 if (code && code.data) {
-                  detectedQr = code.data;
+                  detected = code.data;
                 }
               }
 
-              if (detectedQr) {
-                isScanning = false;
-                document.getElementById("valQrInput").value = detectedQr.trim();
-                stopCamera();
-                await previewCredential(detectedQr.trim());
+              if (detected && isScanning) {
+                onCodeDetected(detected);
                 return;
               }
             }

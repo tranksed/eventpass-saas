@@ -620,15 +620,31 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                 assert first_ticket["ticket_number"] == "GAST-0001"
                 assert first_ticket["qr_token"] != ""
                 assert first_ticket["credential_id"] != ""
+                assert first_ticket["security_code"].startswith("TK-")
+                assert first_ticket["short_code"].startswith("TK-")
+                sec_code = first_ticket["security_code"]
                 last_ticket = detail["tickets"][4]
                 assert last_ticket["ticket_number"] == "GAST-0005"
+                assert last_ticket["security_code"].startswith("TK-")
 
-                # 3.1 Validate the physical QR at the gate using generic 'ENTRY' entitlement
+                # 3.1 Validate the physical ticket at the gate using the random secure short code (Code 128 / Compact QR / Manual)
                 async with AsyncClient(transport=ASGITransport(app=accred_app), base_url="http://test") as accred_client:
+                    lookup_res = await accred_client.post(
+                        "/api/v1/accreditation/lookup-credential",
+                        json={
+                            "code": sec_code,
+                            "event_id": event_id,
+                            "gate_id": "PUERTA_PRINCIPAL",
+                        },
+                        headers=headers,
+                    )
+                    assert lookup_res.status_code == 200, lookup_res.text
+                    assert lookup_res.json()["short_code"] == sec_code
+
                     checkin_res = await accred_client.post(
                         "/api/v1/accreditation/check-in",
                         json={
-                            "qr_token": first_ticket["qr_token"],
+                            "code": sec_code,
                             "entitlement_code": "ENTRY",
                             "gate_id": "PUERTA_PRINCIPAL",
                         },
@@ -641,7 +657,7 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                     dup_res = await accred_client.post(
                         "/api/v1/accreditation/check-in",
                         json={
-                            "qr_token": first_ticket["qr_token"],
+                            "code": sec_code,
                             "entitlement_code": "ENTRY",
                             "gate_id": "PUERTA_PRINCIPAL",
                         },
