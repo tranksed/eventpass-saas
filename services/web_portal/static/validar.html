@@ -17,9 +17,9 @@
 <body>
   <div id="epNavbarHost"></div>
 
-  <main class="container py-4">
+  <main class="container py-3 py-md-4 px-2 px-sm-3">
     <!-- Auth Gate -->
-    <div id="loginCard" class="ep-card ep-card-accent p-4 mx-auto" style="max-width:480px;">
+    <div id="loginCard" class="ep-card ep-card-accent p-3 p-sm-4 mx-auto" style="max-width:480px;">
       <div class="d-flex align-items-center gap-2 mb-2">
         <span class="badge text-bg-warning">ACCESO PRIVADO · PUERTA</span>
       </div>
@@ -76,31 +76,32 @@
         </div>
       </div>
 
-      <div class="row g-4">
+      <div class="row g-3 g-md-4">
         <!-- Left: Scanner & Outcome -->
         <div class="col-lg-7">
-          <div class="ep-card ep-card-accent p-4 mb-4">
-            <div class="d-flex justify-content-between align-items-center mb-3">
+          <div class="ep-card ep-card-accent p-3 p-md-4 mb-3 mb-md-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
               <h2 class="h5 fw-bold mb-0"><i class="bi bi-qr-code-scan text-info me-2"></i>Lector de Credenciales</h2>
               <button class="btn btn-outline-secondary btn-sm" onclick="logoutValidator()"><i class="bi bi-box-arrow-right me-1"></i>Cambiar cuenta</button>
             </div>
 
             <div class="row g-2 mb-3">
-              <div class="col-md-5">
-                <label class="form-label small">Evento</label>
+              <div class="col-12 col-md-5">
+                <label class="form-label small mb-1">Evento</label>
                 <select id="valEventSelect" class="form-select"></select>
               </div>
-              <div class="col-md-4">
-                <label class="form-label small">Puerta / Zona</label>
+              <div class="col-6 col-md-4">
+                <label class="form-label small mb-1">Puerta / Zona</label>
                 <select id="valGateId" class="form-select">
                   <option value="PUERTA_PRINCIPAL">PUERTA_PRINCIPAL</option>
+                  <option value="PUERTA_11">PUERTA_11 (Producción)</option>
                   <option value="ZONA_FOTO">ZONA_FOTO</option>
                   <option value="ZONA_FIRMAS">ZONA_FIRMAS</option>
                   <option value="ACCESO_STAFF">ACCESO_STAFF</option>
                 </select>
               </div>
-              <div class="col-md-3">
-                <label class="form-label small">Beneficio</label>
+              <div class="col-6 col-md-3">
+                <label class="form-label small mb-1">Beneficio</label>
                 <select id="valEntitlement" class="form-select">
                   <option value="ENTRY">ENTRY</option>
                   <option value="PHOTO">PHOTO</option>
@@ -110,39 +111,39 @@
               </div>
             </div>
 
+            <div class="d-grid mb-3">
+              <button class="btn btn-info btn-lg fw-bold py-3 shadow-sm" id="camToggleBtn" onclick="toggleCamera()">
+                <i class="bi bi-camera-video-fill me-2"></i>Activar Cámara (QR / DNI / Barras)
+              </button>
+            </div>
+
             <div class="mb-3">
-              <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small mb-0 fw-semibold">Escaneo de QR, Código de Barras DNI o Entrada Manual</label>
-                <button class="btn btn-link btn-sm p-0 text-info text-decoration-none" onclick="loadLastGeneratedQr()">Cargar último QR emitido</button>
+              <div class="d-flex flex-wrap justify-content-between align-items-center gap-1 mb-1">
+                <label class="form-label small mb-0 fw-semibold">Ingreso Manual (DNI, Código Corto o QR)</label>
+                <button class="btn btn-link btn-sm p-0 text-info text-decoration-none" onclick="loadLastGeneratedQr()">Cargar último QR</button>
               </div>
-              <div class="input-group">
-                <input type="text" id="valQrInput" class="form-control mono" placeholder="Escanea QR, código de barras del DNI o escribe DNI (8 dígitos)..." onkeydown="if(event.key==='Enter') lookupAndPreview()">
-                <button class="btn btn-primary fw-semibold px-3" id="btnLookup" onclick="lookupAndPreview()">
+              <div class="d-flex flex-column flex-sm-row gap-2">
+                <input type="text" id="valQrInput" class="form-control mono" placeholder="DNI (8 dígitos), código TK-/PRV- o QR..." onkeydown="if(event.key==='Enter') lookupAndPreview()">
+                <button class="btn btn-primary fw-semibold px-3 py-2 flex-shrink-0" id="btnLookup" onclick="lookupAndPreview()">
                   <i class="bi bi-search me-1"></i>Buscar / Inspeccionar
                 </button>
               </div>
               <div class="form-text small text-secondary">
-                Permite escanear el QR digital/físico, el código de barras PDF417 del DNI, o digitar directamente el DNI de 8 dígitos del asistente/staff.
+                Escanea QR, código de barras del DNI/ticket, o digita el DNI o código manual.
               </div>
-            </div>
-
-            <div class="d-flex flex-wrap gap-2">
-              <button class="btn btn-outline-info flex-grow-1" id="camToggleBtn" onclick="toggleCamera()">
-                <i class="bi bi-camera-video me-1"></i>Activar Cámara del Celular / Tablet
-              </button>
             </div>
 
             <!-- Two-Step Inspection & Validation Preview Card -->
             <div id="previewCard" class="d-none mt-3 p-3 rounded-3 border bg-dark"></div>
 
             <!-- Responsive Mobile-Ready Scanner Viewport -->
-            <div id="cameraScannerContainer" class="d-none mt-3 position-relative overflow-hidden rounded-3 border border-info bg-black text-center" style="min-height: 280px; max-height: 420px;">
-              <video id="qrVideo" playsinline webkit-playsinline muted class="w-100 h-100" style="object-fit: cover; max-height: 400px;"></video>
+            <div id="cameraScannerContainer" class="d-none mt-3 position-relative overflow-hidden rounded-3 border border-info bg-black text-center" style="min-height: 250px; max-height: 62vh;">
+              <video id="qrVideo" playsinline webkit-playsinline muted class="w-100 h-100" style="object-fit: cover; max-height: 60vh;"></video>
               <div class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center" style="pointer-events: none;">
-                <div style="width: 280px; height: 180px; border: 2px dashed #00e5ff; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); position: relative;">
+                <div style="width: min(280px, 84%); height: 170px; border: 2px dashed #00e5ff; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); position: relative;">
                   <div style="position: absolute; top: 0; left: 0; right: 0; height: 2px; background: #00ff88; box-shadow: 0 0 8px #00ff88; animation: ep-scanline 2s infinite alternate;"></div>
                 </div>
-                <div class="badge bg-dark bg-opacity-75 text-info mt-3 px-3 py-1 border border-info border-opacity-50">
+                <div class="badge bg-dark bg-opacity-75 text-info mt-3 px-2 px-sm-3 py-1 border border-info border-opacity-50 text-wrap" style="max-width: 90%;">
                   <i class="bi bi-upc-scan me-1"></i> Apunta al QR o Código de Barras (DNI / Ticket)
                 </div>
               </div>
@@ -372,10 +373,10 @@
 
           const isOk = res.can_redeem && !res.is_already_redeemed;
           const statusBadge = isOk
-            ? `<span class="badge text-bg-success px-3 py-2 fs-6"><i class="bi bi-check-circle me-1"></i>ENTRADA VÁLIDA / LISTA PARA INGRESO</span>`
+            ? `<span class="badge text-bg-success px-3 py-2 fs-6 text-wrap text-start"><i class="bi bi-check-circle me-1"></i>ENTRADA VÁLIDA / LISTA PARA INGRESO</span>`
             : res.is_already_redeemed
-            ? `<span class="badge text-bg-danger px-3 py-2 fs-6"><i class="bi bi-exclamation-octagon me-1"></i>YA CANJEADA PREVIAMENTE</span>`
-            : `<span class="badge text-bg-warning px-3 py-2 fs-6"><i class="bi bi-shield-x me-1"></i>ESTADO: ${EP.escapeHtml(res.status)}</span>`;
+            ? `<span class="badge text-bg-danger px-3 py-2 fs-6 text-wrap text-start"><i class="bi bi-exclamation-octagon me-1"></i>YA CANJEADA PREVIAMENTE</span>`
+            : `<span class="badge text-bg-warning px-3 py-2 fs-6 text-wrap text-start"><i class="bi bi-shield-x me-1"></i>ESTADO: ${EP.escapeHtml(res.status)}</span>`;
 
           const entitlementsHtml = Object.entries(res.entitlements || {}).map(([k, qty]) => {
             const used = (res.redeemed && res.redeemed[k]) || 0;
@@ -385,7 +386,7 @@
           }).join("");
 
           previewCard.innerHTML = `
-            <div class="d-flex align-items-center justify-content-between mb-3 border-bottom border-secondary pb-2">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 border-bottom border-secondary pb-2">
               ${statusBadge}
               <span class="badge bg-black border border-info text-info mono fs-6">${EP.escapeHtml(res.short_code)}</span>
             </div>
@@ -395,7 +396,7 @@
               <div class="small text-info">${EP.escapeHtml(res.holder_type)}${res.company_label ? ` · <span class="text-white">${EP.escapeHtml(res.company_label)}</span>` : ""}</div>
               ${res.valid_day_scope ? `
                 <div class="mt-2">
-                  <span class="badge text-bg-warning text-dark fs-6 px-3 py-1 fw-bold shadow-sm">
+                  <span class="badge text-bg-warning text-dark fs-6 px-3 py-1 fw-bold shadow-sm text-wrap text-start">
                     <i class="bi bi-calendar-check me-1"></i>DÍA AUTORIZADO: ${EP.escapeHtml(res.valid_day_scope.toUpperCase())}
                   </span>
                 </div>

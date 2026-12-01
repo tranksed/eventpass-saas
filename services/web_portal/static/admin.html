@@ -921,9 +921,9 @@
           <div class="ep-card p-3">
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
               <h5 class="h6 fw-bold mb-0">Padrón de Proveedores & Producción Sincronizado</h5>
-              <div class="d-flex flex-wrap gap-2">
-                <input id="provSearchInput" class="form-control form-control-sm" style="width:230px;" placeholder="Buscar nombre, DNI o empresa..." oninput="filterProvidersTable()" />
-                <select id="provDateFilter" class="form-select form-select-sm" style="width:170px;" onchange="loadProvidersList()">
+              <div class="d-flex flex-wrap gap-2 w-100 w-md-auto">
+                <input id="provSearchInput" class="form-control form-control-sm flex-grow-1" style="min-width:180px; max-width:260px;" placeholder="Buscar nombre, DNI o empresa..." oninput="filterProvidersTable()" />
+                <select id="provDateFilter" class="form-select form-select-sm" style="min-width:140px; max-width:190px;" onchange="loadProvidersList()">
                   <option value="">Todas las fechas</option>
                 </select>
               </div>

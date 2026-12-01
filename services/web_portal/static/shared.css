@@ -16,6 +16,7 @@ html, body {
   color: var(--ep-text);
   font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
 }
 
 .ep-navbar {
@@ -231,4 +232,36 @@ html, body {
   border-color: var(--ep-primary);
   box-shadow: 0 0 0 0.2rem rgba(124, 58, 237, 0.22);
   color: #fff;
+}
+
+.table-responsive {
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 767.98px) {
+  .ep-card, .ep-card-accent {
+    border-radius: 12px;
+  }
+  .ep-kpi {
+    padding: 12px 14px;
+    border-radius: 12px;
+  }
+  .ep-kpi-val {
+    font-size: 1.25rem;
+  }
+  .ep-kpi-label {
+    font-size: 0.7rem;
+  }
+  .form-control, .form-select {
+    font-size: 16px;
+  }
+  .form-control-sm, .form-select-sm {
+    font-size: 15px;
+  }
+  .chart-box {
+    height: 210px;
+  }
+  .ep-scan-result {
+    padding: 14px;
+  }
 }
