@@ -165,7 +165,7 @@ const EP = {
            <span class="badge text-bg-success py-2 px-3"><i class="bi bi-person-badge me-1"></i>${this.escapeHtml(s.slug || "tenant")} · ${this.escapeHtml(s.role)}</span>
            <button class="btn btn-outline-danger btn-sm py-1 px-2" onclick="EP.logoutAndRedirect()" title="Cerrar Sesión"><i class="bi bi-box-arrow-right"></i> Salir</button>
          </div>`
-      : `<a class="btn btn-outline-info btn-sm py-1 px-3" href="/admin"><i class="bi bi-box-arrow-in-right me-1"></i>Acceso Organizador</a>`;
+      : ``;
 
     header.innerHTML = `
       <nav class="navbar navbar-expand-lg ep-navbar px-3 py-2">

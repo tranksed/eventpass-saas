@@ -44,9 +44,6 @@
           <a href="/comprar" class="btn btn-primary fw-semibold py-2">
             <i class="bi bi-ticket-perforated me-2"></i>Ir a Taquilla y Cortesías
           </a>
-          <a href="/admin" class="btn btn-outline-info w-100 btn-sm py-2">
-            <i class="bi bi-box-arrow-in-right me-1"></i>Acceso Organizadores
-          </a>
         </div>
       </div>
     </section>
@@ -155,7 +152,6 @@
       <div>EventPass SaaS · Microservicios aislados · Hora oficial <strong>America/Lima</strong></div>
       <div class="d-flex gap-3">
         <a href="/reclamos" class="text-info text-decoration-none"><i class="bi bi-journal-text me-1"></i>Libro de Reclamaciones Virtual</a>
-        <a href="/admin" class="text-secondary text-decoration-none">Panel Organizador</a>
       </div>
     </footer>
   </main>
@@ -195,9 +191,6 @@
           heroActions.innerHTML = `
             <a href="/comprar" class="btn btn-primary fw-semibold py-2">
               <i class="bi bi-ticket-perforated me-2"></i>Comprar Entradas
-            </a>
-            <a href="/admin" class="btn btn-outline-info w-100 btn-sm py-2">
-              <i class="bi bi-box-arrow-in-right me-1"></i>Acceso Organizadores
             </a>
           `;
         }
@@ -308,20 +301,6 @@
                 <a href="/acreditacion" class="btn btn-outline-secondary btn-sm mt-2">Portal de Staff</a>
               </div>
             </div>
-
-            <div class="col-md-6 col-lg-4">
-              <div class="ep-card p-3 h-100 d-flex flex-column justify-content-between border border-info border-opacity-50">
-                <div>
-                  <div class="d-flex justify-content-between align-items-center mb-2">
-                    <i class="bi bi-shield-lock fs-4 text-info"></i>
-                    <span class="badge text-bg-info bg-opacity-25 text-info">ACCESO PRIVADO</span>
-                  </div>
-                  <h3 class="h6 fw-bold">Portal de Organizadores</h3>
-                  <p class="small text-secondary">Inicia sesión como Administrador, Supervisor o Validador de puerta para gestionar tus eventos.</p>
-                </div>
-                <a href="/admin" class="btn btn-outline-info btn-sm mt-2"><i class="bi bi-box-arrow-in-right me-1"></i>Iniciar Sesión</a>
-              </div>
-            </div>
           `;
         }
 
@@ -332,7 +311,7 @@
     function renderEvents(list) {
       const box = document.getElementById("featuredEvents");
       if (!list.length) {
-        box.innerHTML = `<div class="col-12"><div class="ep-card p-4 text-center text-secondary">No hay eventos publicados aún. Crea el primero desde <a href="/admin" class="text-info">Dashboard Organizador</a>.</div></div>`;
+        box.innerHTML = `<div class="col-12"><div class="ep-card p-4 text-center text-secondary">No hay eventos publicados disponibles en este momento.</div></div>`;
         return;
       }
       box.innerHTML = list.map(e => {

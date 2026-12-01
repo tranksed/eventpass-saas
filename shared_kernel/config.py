@@ -52,7 +52,7 @@ class BaseServiceSettings(BaseSettings):
     audit_service_url: str = Field(default="http://localhost:8004")
 
     # Rate limit defaults
-    rate_limit_requests: int = Field(default=120)
+    rate_limit_requests: int = Field(default=600)
     rate_limit_window_seconds: int = Field(default=60)
 
     # SMTP & Email Notification Settings
