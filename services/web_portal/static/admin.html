@@ -220,6 +220,9 @@
             <button type="button" class="ep-nav-btn" data-tab="staff" onclick="switchTab('staff', this)">
               <i class="bi bi-building-check text-primary"></i> 8. Acreditaciones Staff
             </button>
+            <button type="button" class="ep-nav-btn" data-tab="providers" onclick="switchTab('providers', this)">
+              <i class="bi bi-tools text-warning"></i> 8B. Proveedores & Producción
+            </button>
             <button type="button" class="ep-nav-btn" data-tab="team" onclick="switchTab('team', this)">
               <i class="bi bi-shield-lock text-danger"></i> 9. Equipo, Auditoría y Reclamos
             </button>
@@ -831,6 +834,116 @@
                   </table>
                 </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 8B: PROVEEDORES & PRODUCCION (GOOGLE SHEETS) -->
+        <section id="tab-providers" class="ep-tab d-none">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div>
+              <h2 class="h4 fw-bold mb-0"><i class="bi bi-tools text-warning me-2"></i>Proveedores & Producción (Google Sheets Sync)</h2>
+              <small class="text-secondary">Sincroniza personal de montaje, escenario, stands y desmontaje por DNI y fechas habilitadas (módulo separado de Sponsors/Staff).</small>
+            </div>
+            <button class="btn btn-outline-light btn-sm" onclick="loadProvidersModule()"><i class="bi bi-arrow-clockwise"></i> Actualizar</button>
+          </div>
+
+          <div class="row g-3 mb-3">
+            <div class="col-lg-7">
+              <div class="ep-card p-3 h-100">
+                <h5 class="h6 fw-bold mb-3"><i class="bi bi-file-earmark-spreadsheet text-success me-1"></i>Conexión con Google Sheets</h5>
+                <div class="mb-2">
+                  <label class="form-label small">Enlace de Google Sheets (debe estar como "Cualquier persona con el enlace → Lector")</label>
+                  <input id="provSheetUrl" class="form-control form-control-sm mono" placeholder="https://docs.google.com/spreadsheets/d/.../edit?gid=..." />
+                </div>
+                <div class="row g-2 mb-3">
+                  <div class="col-md-4">
+                    <label class="form-label small">Zona Horaria</label>
+                    <input id="provTz" class="form-control form-control-sm" value="America/Lima" />
+                  </div>
+                  <div class="col-md-4 d-flex align-items-end">
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" id="provStrictDate" checked />
+                      <label class="form-check-label small" for="provStrictDate">Validar fecha del día</label>
+                    </div>
+                  </div>
+                  <div class="col-md-4 d-flex align-items-end">
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" id="provAllowReentry" />
+                      <label class="form-check-label small" for="provAllowReentry">Permitir reingreso mismo día</label>
+                    </div>
+                  </div>
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                  <button class="btn btn-warning btn-sm fw-bold" id="btnSyncProviders" onclick="syncProvidersSheet()">
+                    <i class="bi bi-cloud-arrow-down-fill me-1"></i>Guardar y Sincronizar Ahora
+                  </button>
+                </div>
+                <div id="provSyncMsg" class="mt-2"></div>
+              </div>
+            </div>
+
+            <div class="col-lg-5">
+              <div class="ep-card p-3 h-100">
+                <h5 class="h6 fw-bold mb-3"><i class="bi bi-calendar-check text-info me-1"></i>Control & Restablecimiento por Fecha</h5>
+                <div class="row g-2 text-center mb-3">
+                  <div class="col-4">
+                    <div class="p-2 rounded bg-dark border border-secondary">
+                      <div class="h5 fw-bold text-white mb-0" id="provStatTotal">0</div>
+                      <small class="text-secondary">Proveedores</small>
+                    </div>
+                  </div>
+                  <div class="col-4">
+                    <div class="p-2 rounded bg-dark border border-secondary">
+                      <div class="h5 fw-bold text-success mb-0" id="provStatToday">0</div>
+                      <small class="text-secondary">Ingresaron Hoy</small>
+                    </div>
+                  </div>
+                  <div class="col-4">
+                    <div class="p-2 rounded bg-dark border border-secondary">
+                      <div class="h5 fw-bold text-warning mb-0" id="provStatActive">0</div>
+                      <small class="text-secondary">Habilitados</small>
+                    </div>
+                  </div>
+                </div>
+                <div class="input-group input-group-sm mb-2">
+                  <span class="input-group-text bg-dark text-secondary border-secondary">Fecha</span>
+                  <input type="date" id="provResetDateInput" class="form-control form-control-sm" />
+                  <button class="btn btn-outline-info" onclick="resetProvidersByDate()">
+                    <i class="bi bi-arrow-counterclockwise me-1"></i>Restablecer Ingresos
+                  </button>
+                </div>
+                <small class="text-secondary d-block" id="provLastSyncInfo">Sin sincronización registrada aún.</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="ep-card p-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <h5 class="h6 fw-bold mb-0">Padrón de Proveedores & Producción Sincronizado</h5>
+              <div class="d-flex flex-wrap gap-2">
+                <input id="provSearchInput" class="form-control form-control-sm" style="width:230px;" placeholder="Buscar nombre, DNI o empresa..." oninput="filterProvidersTable()" />
+                <select id="provDateFilter" class="form-select form-select-sm" style="width:170px;" onchange="loadProvidersList()">
+                  <option value="">Todas las fechas</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-responsive" style="max-height:460px;">
+              <table class="table table-dark table-sm align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Nombre Completo</th>
+                    <th>DNI / Doc</th>
+                    <th>Empresa / Área</th>
+                    <th>Días Habilitados (Montaje / Evento / Desmontaje)</th>
+                    <th>Estado Hoy</th>
+                    <th class="text-end">Acción</th>
+                  </tr>
+                </thead>
+                <tbody id="providersTableBody">
+                  <tr><td colspan="6" class="text-secondary">Sin proveedores sincronizados. Pega el enlace de Google Sheets y presiona Sincronizar.</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -1593,6 +1706,7 @@
       if (tabName === "bulk") loadBulkJobs();
       if (tabName === "thermal") loadThermalBatches();
       if (tabName === "staff") loadCompanies();
+      if (tabName === "providers") loadProvidersModule();
       if (tabName === "team") { loadTeamUsers(); loadAuditLogs(); loadComplaints(); loadCheckInLogs(); }
       if (tabName === "payments") loadPaymentGatewayConfig();
       if (tabName === "smtp") loadEmailConfig();
@@ -1691,6 +1805,7 @@
       else if (tab === "bulk") await loadBulkJobs();
       else if (tab === "thermal") await loadThermalBatches();
       else if (tab === "staff") await loadCompanies();
+      else if (tab === "providers") await loadProvidersModule();
       else if (tab === "payments") await loadPaymentGatewayConfig();
       else if (tab === "smtp") await loadEmailConfig();
     }
@@ -3390,6 +3505,165 @@
           : `<tr><td colspan="8" class="text-secondary">No hay escaneos registrados aún en las puertas para este evento.</td></tr>`;
       } catch (e) {
         tbody.innerHTML = `<tr><td colspan="8" class="text-warning">Aviso: ${EP.escapeHtml(e.message)}</td></tr>`;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Proveedores & Producción (Google Sheets Sync)
+    // ------------------------------------------------------------------
+    let cachedProviders = [];
+
+    async function loadProvidersModule() {
+      const eid = currentEventId();
+      if (!eid) return;
+      const resetInput = document.getElementById("provResetDateInput");
+      if (resetInput && !resetInput.value) {
+        resetInput.value = new Date().toISOString().slice(0, 10);
+      }
+      try {
+        const cfg = await EP.api(`/api/v1/accreditation/events/${eid}/providers/config`);
+        if (cfg) {
+          document.getElementById("provSheetUrl").value = cfg.sheet_url || "";
+          document.getElementById("provTz").value = cfg.timezone_name || "America/Lima";
+          document.getElementById("provStrictDate").checked = cfg.strict_date_check !== false;
+          document.getElementById("provAllowReentry").checked = !!cfg.allow_reentry_same_day;
+          if (cfg.last_synced_at) {
+            const sum = cfg.last_sync_summary || {};
+            document.getElementById("provLastSyncInfo").textContent =
+              `Última sincronización: ${EP.formatDateTime(cfg.last_synced_at)} · ${cfg.last_sync_count} registros (${sum.created || 0} nuevos, ${sum.updated || 0} actualizados, ${sum.deactivated || 0} desactivados).`;
+          }
+        }
+      } catch {}
+      await loadProvidersList();
+    }
+
+    async function syncProvidersSheet() {
+      const eid = currentEventId();
+      if (!eid) return EP.showMsg("provSyncMsg", "err", "Selecciona un evento primero.");
+      const url = document.getElementById("provSheetUrl").value.trim();
+      if (!url) return EP.showMsg("provSyncMsg", "err", "Ingresa el enlace de Google Sheets.");
+
+      const btn = document.getElementById("btnSyncProviders");
+      btn.disabled = true;
+      btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Sincronizando...`;
+      try {
+        const res = await EP.api(`/api/v1/accreditation/events/${eid}/providers/sync`, {
+          method: "POST",
+          body: JSON.stringify({
+            sheet_url: url,
+            timezone_name: document.getElementById("provTz").value.trim() || "America/Lima",
+            strict_date_check: document.getElementById("provStrictDate").checked,
+            allow_reentry_same_day: document.getElementById("provAllowReentry").checked,
+          }),
+        });
+        EP.showMsg(
+          "provSyncMsg",
+          "ok",
+          `Sincronizado: ${res.total_parsed} proveedores leídos (${res.created} nuevos, ${res.updated} actualizados, ${res.deactivated} desactivados).`
+        );
+        await loadProvidersModule();
+      } catch (e) {
+        EP.showMsg("provSyncMsg", "err", e.message);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<i class="bi bi-cloud-arrow-down-fill me-1"></i>Guardar y Sincronizar Ahora`;
+      }
+    }
+
+    async function loadProvidersList() {
+      const eid = currentEventId();
+      if (!eid) return;
+      const dateFilter = document.getElementById("provDateFilter").value;
+      const qs = dateFilter ? `?date_filter=${encodeURIComponent(dateFilter)}` : "";
+      try {
+        const rows = await EP.api(`/api/v1/accreditation/events/${eid}/providers${qs}`);
+        cachedProviders = rows || [];
+
+        // Populate unique dates in filter select
+        const allDates = new Set();
+        cachedProviders.forEach(p => (p.authorized_dates || []).forEach(d => allDates.add(d)));
+        const sel = document.getElementById("provDateFilter");
+        if (sel && allDates.size > 0 && sel.options.length <= 1) {
+          Array.from(allDates).sort().forEach(d => {
+            const opt = document.createElement("option");
+            opt.value = d;
+            opt.textContent = d;
+            sel.appendChild(opt);
+          });
+        }
+
+        document.getElementById("provStatTotal").textContent = cachedProviders.length;
+        document.getElementById("provStatActive").textContent = cachedProviders.filter(p => p.is_active).length;
+        document.getElementById("provStatToday").textContent = cachedProviders.filter(p => p.checked_in_today).length;
+        filterProvidersTable();
+      } catch (e) {
+        document.getElementById("providersTableBody").innerHTML =
+          `<tr><td colspan="6" class="text-danger">${EP.escapeHtml(e.message)}</td></tr>`;
+      }
+    }
+
+    function filterProvidersTable() {
+      const needle = (document.getElementById("provSearchInput").value || "").trim().toLowerCase();
+      const filtered = needle
+        ? cachedProviders.filter(p =>
+            `${p.full_name} ${p.company_name} ${p.dni_last4} ${p.responsible_name || ""} ${p.location_area || ""}`
+              .toLowerCase()
+              .includes(needle)
+          )
+        : cachedProviders;
+
+      const tbody = document.getElementById("providersTableBody");
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="text-secondary">Sin registros que coincidan.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtered.slice(0, 300).map(p => `
+        <tr>
+          <td>
+            <div class="fw-bold">${EP.escapeHtml(p.full_name)}</div>
+            <div class="small text-secondary">${p.responsible_name ? `Resp: ${EP.escapeHtml(p.responsible_name)}` : ""}</div>
+          </td>
+          <td class="mono">****${EP.escapeHtml(p.dni_last4)}<div class="small text-info">${EP.escapeHtml(p.short_code || "")}</div></td>
+          <td>
+            <span class="badge text-bg-secondary">${EP.escapeHtml(p.company_name)}</span>
+            ${p.location_area ? `<div class="small text-secondary">${EP.escapeHtml(p.location_area)}</div>` : ""}
+          </td>
+          <td class="small">
+            ${p.is_active
+              ? `<span class="badge text-bg-dark border border-warning text-warning">${EP.escapeHtml(p.valid_day_scope || "SIN FECHAS")}</span>`
+              : `<span class="badge text-bg-danger">INACTIVO / SIN FECHAS</span>`}
+          </td>
+          <td>
+            ${p.checked_in_today
+              ? `<span class="badge text-bg-success">INGRESÓ HOY</span>`
+              : `<span class="badge text-bg-dark border border-secondary text-secondary">PENDIENTE</span>`}
+          </td>
+          <td class="text-end">
+            ${p.checked_in_today
+              ? `<button class="btn btn-outline-info btn-sm py-0" onclick="resetProvidersByDate('${p.id}')" title="Restablecer ingreso de hoy"><i class="bi bi-arrow-counterclockwise"></i></button>`
+              : `-`}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function resetProvidersByDate(providerId = null) {
+      const eid = currentEventId();
+      if (!eid) return;
+      const targetDate = document.getElementById("provResetDateInput").value || new Date().toISOString().slice(0, 10);
+      const msg = providerId
+        ? `¿Restablecer el ingreso de este proveedor para la fecha ${targetDate}?`
+        : `¿Restablecer los ingresos de TODOS los proveedores para la fecha ${targetDate}?`;
+      if (!confirm(msg)) return;
+      try {
+        const res = await EP.api(`/api/v1/accreditation/events/${eid}/providers/reset-date`, {
+          method: "POST",
+          body: JSON.stringify({ target_date: targetDate, provider_id: providerId }),
+        });
+        EP.toast(`Ingresos restablecidos para ${res.target_date} (${res.reset_count} credenciales actualizadas).`);
+        await loadProvidersList();
+      } catch (e) {
+        EP.showMsg("provSyncMsg", "err", e.message);
       }
     }
 

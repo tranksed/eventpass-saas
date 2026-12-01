@@ -80,13 +80,13 @@ class Credential(Base):
     event_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     order_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     company_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    holder_type: Mapped[str] = mapped_column(String(20), nullable=False)  # PARTICIPANT | STAFF
+    holder_type: Mapped[str] = mapped_column(String(20), nullable=False)  # PARTICIPANT | STAFF | PROVIDER
     holder_ref_id: Mapped[str] = mapped_column(String(36), nullable=False)
     display_name: Mapped[str] = mapped_column(String(150), nullable=False)
     company_label: Mapped[str | None] = mapped_column(String(160), nullable=True)
     dni_last4: Mapped[str] = mapped_column(String(8), nullable=False)
     dni_blind_index: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    valid_day_scope: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    valid_day_scope: Mapped[str | None] = mapped_column(String(160), nullable=True)
     short_code: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
     entitlements_json: Mapped[str] = mapped_column(Text, nullable=False)
     redeemed_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
@@ -118,3 +118,57 @@ class CheckInLog(Base):
     client_scan_id: Mapped[str] = mapped_column(String(120), nullable=False)
     scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ProviderSheetConfig(Base):
+    """Per-event Google Sheets sync configuration for Production & Providers."""
+
+    __tablename__ = "provider_sheet_configs"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_provider_sheet_event"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    sheet_url: Mapped[str] = mapped_column(Text, nullable=False)
+    sheet_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    gid: Mapped[str] = mapped_column(String(40), default="0", nullable=False)
+    timezone_name: Mapped[str] = mapped_column(String(64), default="America/Lima", nullable=False)
+    strict_date_check: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    allow_reentry_same_day: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_sync_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class ProviderAccreditation(Base):
+    """Production/provider personnel synced from Google Sheets with date-based entry control."""
+
+    __tablename__ = "provider_accreditations"
+    __table_args__ = (
+        UniqueConstraint("event_id", "dni_blind_index", name="uq_provider_event_dni"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    dni_blind_index: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    dni_encrypted: Mapped[str] = mapped_column(String(512), nullable=False)
+    dni_last4: Mapped[str] = mapped_column(String(8), nullable=False)
+    first_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    paternal_surname: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    maternal_surname: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    full_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    company_name: Mapped[str] = mapped_column(String(160), default="PROVEEDOR", nullable=False)
+    location_area: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    responsible_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    authorized_dates_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    authorized_phases_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    valid_day_scope: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

@@ -169,3 +169,50 @@ class OfflineSyncBatchResponse(BaseModel):
     duplicates_ignored: int
     rejected: int
     results: list[OfflineSyncResultItem]
+
+
+class ProviderSheetConfigRequest(BaseModel):
+    sheet_url: str = Field(..., min_length=10, max_length=1000)
+    timezone_name: str = Field(default="America/Lima", min_length=3, max_length=64)
+    strict_date_check: bool = True
+    allow_reentry_same_day: bool = False
+
+
+class ProviderSheetConfigResponse(BaseModel):
+    event_id: str
+    sheet_url: str
+    sheet_id: str
+    gid: str
+    timezone_name: str
+    strict_date_check: bool
+    allow_reentry_same_day: bool
+    last_synced_at: datetime | None = None
+    last_sync_count: int = 0
+    last_sync_summary: dict[str, Any] | None = None
+
+
+class ProviderResetDatesRequest(BaseModel):
+    target_date: str | None = Field(default=None, max_length=20)
+    provider_id: str | None = Field(default=None, max_length=36)
+
+
+class ProviderAccreditationItem(BaseModel):
+    id: str
+    full_name: str
+    first_name: str
+    paternal_surname: str
+    maternal_surname: str
+    dni_last4: str
+    company_name: str
+    location_area: str | None = None
+    responsible_name: str | None = None
+    authorized_dates: list[str]
+    authorized_phases: dict[str, str]
+    valid_day_scope: str
+    short_code: str | None = None
+    credential_id: str | None = None
+    is_active: bool
+    checked_in_today: bool = False
+    checked_in_dates: list[str] = Field(default_factory=list)
+    synced_at: datetime | None = None
+

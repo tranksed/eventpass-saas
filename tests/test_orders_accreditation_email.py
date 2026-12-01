@@ -859,3 +859,152 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                     assert dni_checkin.status_code == 200, dni_checkin.text
                     assert dni_checkin.json()["outcome"] == "GRANTED"
                     assert dni_checkin.json()["valid_day_scope"] == "Sábado"
+
+
+@pytest.mark.asyncio
+async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, keys_dir: Path, monkeypatch):
+    """Test Google Sheets CSV parsing, provider sync, strict date check-in, and daily reset."""
+    from datetime import date, timedelta
+    from services.accreditation_service.app import (
+        _parse_provider_sheet_csv,
+        _today_iso_in_tz,
+        create_accreditation_app,
+    )
+    from services.accreditation_service.config import AccreditationSettings
+
+    today_iso = _today_iso_in_tz("America/Lima")
+    tomorrow_iso = (date.fromisoformat(today_iso) + timedelta(days=1)).isoformat()
+
+    sample_csv = (
+        "ACREDITACIÓN DE PRODUCCIÓN,,,,,,,,\n"
+        ",,,,,,,MONTAJE,,EVENTO,DESMONTAJE\n"
+        f"UBICACIÓN,EMPRESA,RESPONSABLE,NOMBRE,APELLIDO PATERNO,APELLIDO MATERNO,DNI,{today_iso},{tomorrow_iso},2026-12-05,2026-12-07\n"
+        "CORPORATIVO,INDRIVE,JUAN JOSE,,,,,\n"
+        "CORPORATIVO,INDRIVE (PANTALLAS),JUAN JOSE,LUIS ANGEL,BETANCOURT,CHAVEZ,73443349,X,X,,\n"
+        "CORPORATIVO,STANDS PRO,ANA,MARIA,LOPEZ,DIAZ,9907277,,X,,X\n"
+    )
+    parsed = _parse_provider_sheet_csv(sample_csv)
+    assert len(parsed) == 2
+    assert parsed[0]["dni"] == "73443349"
+    assert parsed[0]["full_name"] == "LUIS ANGEL BETANCOURT CHAVEZ"
+    assert parsed[0]["authorized_dates"] == sorted([today_iso, tomorrow_iso])
+    assert parsed[0]["authorized_phases"][today_iso] == "MONTAJE"
+    assert parsed[1]["dni"] == "09907277"  # 7-digit DNI zero-padded to 8
+    assert parsed[1]["authorized_phases"]["2026-12-07"] == "DESMONTAJE"
+
+    accred_settings = AccreditationSettings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'accred_prov.db'}",
+        keys_dir=keys_dir,
+        internal_service_token="test-internal-token",
+    )
+    accred_app = create_accreditation_app(accred_settings)
+    jwt_priv, _ = ensure_ed25519_keypair(keys_dir, "jwt")
+    token, _ = issue_jwt(
+        jwt_priv,
+        subject="admin-prov-1",
+        tenant_id="tenant-prov",
+        role="ADMIN",
+        ttl_minutes=60,
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    event_id = "evt-prov-1"
+
+    class _FakeResp:
+        status_code = 200
+        content = sample_csv.encode("utf-8")
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def get(self, url, headers=None):
+            return _FakeResp()
+
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    async with accred_app.router.lifespan_context(accred_app):
+        async with AsyncClient(transport=ASGITransport(app=accred_app), base_url="http://test") as client:
+            sync_res = await client.post(
+                f"/api/v1/accreditation/events/{event_id}/providers/sync",
+                json={
+                    "sheet_url": "https://docs.google.com/spreadsheets/d/14HHNnqRRdL8LPMIMt34XTLZH0leyf83KxFLxM3LVDOk/edit?gid=1608565486",
+                    "timezone_name": "America/Lima",
+                    "strict_date_check": True,
+                    "allow_reentry_same_day": False,
+                },
+                headers=headers,
+            )
+            assert sync_res.status_code == 200, sync_res.text
+            assert sync_res.json()["created"] == 2
+
+            # List providers
+            list_res = await client.get(
+                f"/api/v1/accreditation/events/{event_id}/providers",
+                headers=headers,
+            )
+            assert list_res.status_code == 200
+            provs = list_res.json()
+            assert len(provs) == 2
+
+            # Provider 1 (73443349) IS authorized today -> lookup can_redeem=True, check-in GRANTED
+            lk1 = await client.post(
+                "/api/v1/accreditation/lookup-credential",
+                json={"code": "73443349", "event_id": event_id},
+                headers=headers,
+            )
+            assert lk1.status_code == 200, lk1.text
+            assert lk1.json()["can_redeem"] is True
+            assert lk1.json()["holder_type"] == "PROVIDER"
+
+            ck1 = await client.post(
+                "/api/v1/accreditation/check-in",
+                json={"code": "73443349", "event_id": event_id, "entitlement_code": "ENTRY", "gate_id": "PUERTA_11"},
+                headers=headers,
+            )
+            assert ck1.status_code == 200, ck1.text
+            assert ck1.json()["outcome"] == "GRANTED"
+
+            # Second check-in same day must be blocked with 409
+            ck1_dup = await client.post(
+                "/api/v1/accreditation/check-in",
+                json={"code": "73443349", "event_id": event_id, "entitlement_code": "ENTRY", "gate_id": "PUERTA_11"},
+                headers=headers,
+            )
+            assert ck1_dup.status_code == 409
+
+            # Reset today's date -> check-in succeeds again
+            rst_res = await client.post(
+                f"/api/v1/accreditation/events/{event_id}/providers/reset-date",
+                json={"target_date": today_iso},
+                headers=headers,
+            )
+            assert rst_res.status_code == 200
+            assert rst_res.json()["reset_count"] == 1
+
+            ck1_after = await client.post(
+                "/api/v1/accreditation/check-in",
+                json={"code": "73443349", "event_id": event_id, "entitlement_code": "ENTRY", "gate_id": "PUERTA_11"},
+                headers=headers,
+            )
+            assert ck1_after.status_code == 200
+
+            # Provider 2 (09907277) is NOT authorized today -> lookup can_redeem=False, check-in 403
+            lk2 = await client.post(
+                "/api/v1/accreditation/lookup-credential",
+                json={"code": "09907277", "event_id": event_id},
+                headers=headers,
+            )
+            assert lk2.status_code == 200, lk2.text
+            assert lk2.json()["can_redeem"] is False
+            assert "NO HABILITADO HOY" in lk2.json()["status"]
+
+            ck2 = await client.post(
+                "/api/v1/accreditation/check-in",
+                json={"code": "09907277", "event_id": event_id, "entitlement_code": "ENTRY", "gate_id": "PUERTA_11"},
+                headers=headers,
+            )
+            assert ck2.status_code == 403

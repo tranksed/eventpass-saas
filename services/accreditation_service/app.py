@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
 import hashlib
 import io
 import json
+import re
 import secrets
+import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import jwt
 import qrcode
@@ -29,6 +33,8 @@ from services.accreditation_service.models import (
     AccreditedCompany,
     CheckInLog,
     Credential,
+    ProviderAccreditation,
+    ProviderSheetConfig,
     StaffMember,
 )
 from services.accreditation_service.schemas import (
@@ -44,6 +50,10 @@ from services.accreditation_service.schemas import (
     OfflineSyncBatchRequest,
     OfflineSyncBatchResponse,
     OfflineSyncResultItem,
+    ProviderAccreditationItem,
+    ProviderResetDatesRequest,
+    ProviderSheetConfigRequest,
+    ProviderSheetConfigResponse,
     RegisterStaffByInviteRequest,
     StaffCredentialResponse,
     UpdateCompanyQuotaRequest,
@@ -133,6 +143,190 @@ def _extract_potential_dni(raw: str) -> str | None:
     if len(digits) == 9:
         return digits[:8]
     return None
+
+
+_SPANISH_MONTHS = {
+    "ene": 1, "enero": 1, "jan": 1,
+    "feb": 2, "febrero": 2,
+    "mar": 3, "marzo": 3,
+    "abr": 4, "abril": 4, "apr": 4,
+    "may": 5, "mayo": 5,
+    "jun": 6, "junio": 6,
+    "jul": 7, "julio": 7,
+    "ago": 8, "agosto": 8, "aug": 8,
+    "sep": 9, "set": 9, "sept": 9, "septiembre": 9, "setiembre": 9,
+    "oct": 10, "octubre": 10,
+    "nov": 11, "noviembre": 11,
+    "dic": 12, "diciembre": 12, "dec": 12,
+}
+
+
+def _today_iso_in_tz(tz_name: str = "America/Lima") -> str:
+    """Return current YYYY-MM-DD date in the given IANA timezone (fallback UTC-5)."""
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone(timedelta(hours=-5))
+    return datetime.now(tz).date().isoformat()
+
+
+def _parse_google_sheet_url(url: str) -> tuple[str, str]:
+    """Extract (sheet_id, gid) from a Google Sheets URL."""
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", url.strip())
+    if not m:
+        raise ValueError("URL de Google Sheets inválida. Debe contener '/spreadsheets/d/<ID>'.")
+    sheet_id = m.group(1)
+    m_gid = re.search(r"[?#&]gid=(\d+)", url)
+    gid = m_gid.group(1) if m_gid else "0"
+    return sheet_id, gid
+
+
+def _parse_spanish_date_header(header: str, default_year: int | None = None) -> str | None:
+    """Parse column header like '3 dic 2026', '03/12/2026', or '2026-12-03' into ISO 'YYYY-MM-DD'."""
+    h = (header or "").strip().lower()
+    if not h:
+        return None
+    # ISO YYYY-MM-DD
+    m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", h)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    # DD/MM/YYYY or DD-MM-YYYY
+    m_dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$", h)
+    if m_dmy:
+        d, mo, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        if y < 100:
+            y += 2000
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    # '3 dic 2026' or '3 dic'
+    m_txt = re.match(r"^(\d{1,2})\s+([a-záéíóúñ]+)(?:\s+(\d{4}))?$", h)
+    if m_txt:
+        d = int(m_txt.group(1))
+        mon_str = m_txt.group(2)
+        y = int(m_txt.group(3)) if m_txt.group(3) else (default_year or datetime.now(timezone.utc).year)
+        mo = _SPANISH_MONTHS.get(mon_str)
+        if mo and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    return None
+
+
+def _format_provider_day_scope(authorized_dates: list[str], authorized_phases: dict[str, str]) -> str:
+    """Build concise human-readable day/phase summary (e.g. 'MONTAJE: 03,04/12 · EVENTO: 05,06/12')."""
+    if not authorized_dates:
+        return "SIN FECHAS"
+    grouped: dict[str, list[str]] = {}
+    for iso in sorted(authorized_dates):
+        phase = (authorized_phases.get(iso) or "HABILITADO").strip().upper()
+        parts = iso.split("-")
+        short_d = f"{parts[2]}/{parts[1]}" if len(parts) == 3 else iso
+        grouped.setdefault(phase, []).append(short_d)
+    chunks = [f"{ph}: {', '.join(ds)}" for ph, ds in grouped.items()]
+    summary = " · ".join(chunks)
+    return summary[:155]
+
+
+def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
+    """Parse the Google Sheets CSV export for Production & Providers into normalized records."""
+    rows = list(csv.reader(io.StringIO(csv_text)))
+    if not rows:
+        return []
+
+    header_idx = None
+    for idx, row in enumerate(rows[:15]):
+        norm_cells = [c.strip().upper() for c in row]
+        if any("DNI" in c for c in norm_cells) and (
+            any("NOMBRE" in c for c in norm_cells) or any("APELLIDO" in c for c in norm_cells)
+        ):
+            header_idx = idx
+            break
+
+    if header_idx is None:
+        raise ValueError("No se encontró la fila de encabezados con 'NOMBRE', 'APELLIDO' y 'DNI' en la hoja.")
+
+    header_row = [c.strip() for c in rows[header_idx]]
+    phase_row = [c.strip().upper() for c in rows[header_idx - 1]] if header_idx > 0 else []
+
+    def _find_col(keywords: tuple[str, ...]) -> int | None:
+        for i, h in enumerate(header_row):
+            hu = h.upper()
+            if any(kw in hu for kw in keywords):
+                return i
+        return None
+
+    col_loc = _find_col(("UBICACIÓN", "UBICACION", "AREA", "ÁREA"))
+    col_comp = _find_col(("EMPRESA", "PROVEEDOR", "MARCA", "STAND"))
+    col_resp = _find_col(("RESPONSABLE", "ENCARGADO", "CONTACTO"))
+    col_first = _find_col(("NOMBRE", "NOMBRES"))
+    col_pat = _find_col(("APELLIDO PATERNO", "PATERNO"))
+    col_mat = _find_col(("APELLIDO MATERNO", "MATERNO"))
+    col_dni = _find_col(("DNI", "DOCUMENTO", "DOC"))
+
+    if col_dni is None or col_first is None:
+        raise ValueError("Faltan columnas obligatorias ('NOMBRE' y 'DNI').")
+
+    # Detect date columns and forward-fill phase headers (MONTAJE, EVENTO, DESMONTAJE)
+    date_cols: list[tuple[int, str, str]] = []
+    current_phase = ""
+    for col_i in range(len(header_row)):
+        if col_i < len(phase_row) and phase_row[col_i]:
+            current_phase = phase_row[col_i]
+        iso_date = _parse_spanish_date_header(header_row[col_i])
+        if iso_date:
+            phase_label = current_phase or "HABILITADO"
+            date_cols.append((col_i, iso_date, phase_label))
+
+    if not date_cols:
+        raise ValueError("No se encontraron columnas de fechas válidas (ej. '3 dic 2026', '03/12/2026') en la hoja.")
+
+    valid_marks = {"X", "SI", "SÍ", "1", "TRUE", "OK", "✓", "✔"}
+    records: list[dict] = []
+    for row in rows[header_idx + 1 :]:
+        if not row:
+            continue
+        raw_dni = (row[col_dni] if col_dni < len(row) else "").strip().upper()
+        raw_dni = re.sub(r"[\s\-]", "", raw_dni)
+        first_name = (row[col_first] if col_first < len(row) else "").strip()
+        paternal = (row[col_pat] if col_pat is not None and col_pat < len(row) else "").strip()
+        maternal = (row[col_mat] if col_mat is not None and col_mat < len(row) else "").strip()
+        if not raw_dni or not (first_name or paternal):
+            continue
+
+        # Normalize 7-digit numeric Peruvian DNI (Excel/Sheets drops leading zero)
+        if raw_dni.isdigit() and len(raw_dni) == 7:
+            norm_dni = raw_dni.zfill(8)
+        else:
+            norm_dni = raw_dni
+
+        company = (row[col_comp] if col_comp is not None and col_comp < len(row) else "").strip() or "PROVEEDOR"
+        location_area = (row[col_loc] if col_loc is not None and col_loc < len(row) else "").strip() or None
+        responsible = (row[col_resp] if col_resp is not None and col_resp < len(row) else "").strip() or None
+
+        auth_dates: list[str] = []
+        auth_phases: dict[str, str] = {}
+        for col_i, iso_date, phase_label in date_cols:
+            cell_val = (row[col_i] if col_i < len(row) else "").strip().upper()
+            if cell_val in valid_marks:
+                if iso_date not in auth_phases:
+                    auth_dates.append(iso_date)
+                auth_phases[iso_date] = phase_label
+
+        full_name = " ".join(p for p in (first_name, paternal, maternal) if p).strip()
+        records.append(
+            {
+                "dni": norm_dni,
+                "first_name": first_name,
+                "paternal_surname": paternal,
+                "maternal_surname": maternal,
+                "full_name": full_name,
+                "company_name": company,
+                "location_area": location_area,
+                "responsible_name": responsible,
+                "authorized_dates": sorted(auth_dates),
+                "authorized_phases": auth_phases,
+                "valid_day_scope": _format_provider_day_scope(auth_dates, auth_phases),
+            }
+        )
+    return records
 
 
 def create_accreditation_app(
@@ -760,6 +954,78 @@ def create_accreditation_app(
 
         return None
 
+    async def _resolve_credential_by_document_or_dni(
+        db: AsyncSession,
+        *,
+        tenant_id: str,
+        event_id: str | None,
+        raw_input: str,
+        role: Role,
+    ) -> Credential | None:
+        """Resolve credential by Peruvian DNI (7/8 digits), CE (9 digits), or Passport."""
+        dni_candidate = _extract_potential_dni(raw_input)
+        if dni_candidate:
+            found = await _resolve_credential_by_dni(
+                db, tenant_id=tenant_id, event_id=event_id, dni_digits=dni_candidate, role=role
+            )
+            if found:
+                return found
+        # Fallback for 7-digit DNIs (zero-padded to 8), 9-digit CE, or alphanumeric passports
+        clean_doc = re.sub(r"[\s\-]", "", raw_input.strip().upper())
+        if clean_doc and len(clean_doc) >= 6 and event_id:
+            candidates = [clean_doc]
+            if clean_doc.isdigit() and len(clean_doc) == 7:
+                candidates.append(clean_doc.zfill(8))
+            for doc in candidates:
+                dni_idx = pii_crypto.blind_index_dni(tenant_id, event_id, doc)
+                q = select(Credential).where(
+                    Credential.dni_blind_index == dni_idx,
+                    Credential.event_id == event_id,
+                )
+                if role != Role.SUPERADMIN:
+                    q = q.where(Credential.tenant_id == tenant_id)
+                cred = await db.scalar(q.order_by(Credential.created_at.desc()).limit(1))
+                if cred:
+                    return cred
+        return None
+
+    async def _check_provider_date_eligibility(
+        db: AsyncSession,
+        cred: Credential,
+        entitlements: dict[str, int],
+        redeemed: dict[str, int],
+    ) -> tuple[bool, bool, str, str, str]:
+        """Evaluate provider date eligibility & daily reset status.
+
+        Returns (can_redeem, already_redeemed_today, target_key, today_iso, status_label).
+        """
+        sheet_cfg = await db.scalar(
+            select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == cred.event_id).limit(1)
+        )
+        tz_name = sheet_cfg.timezone_name if sheet_cfg else "America/Lima"
+        strict_date = sheet_cfg.strict_date_check if sheet_cfg else True
+        allow_reentry = sheet_cfg.allow_reentry_same_day if sheet_cfg else False
+
+        today_iso = _today_iso_in_tz(tz_name)
+        today_key = f"DAY_{today_iso}"
+        authorized_dates = sorted(k[4:] for k in entitlements if k.startswith("DAY_"))
+
+        if cred.status != "ACTIVE":
+            return False, False, today_key, today_iso, cred.status
+
+        if strict_date:
+            if today_key not in entitlements:
+                dates_txt = ", ".join(authorized_dates) if authorized_dates else "Ninguna"
+                return False, False, today_key, today_iso, f"NO HABILITADO HOY ({today_iso}) · Días: {dates_txt}"
+            used_today = int(redeemed.get(today_key, 0))
+            already_today = (used_today >= 1) and (not allow_reentry)
+            return (not already_today), already_today, today_key, today_iso, ("YA INGRESÓ HOY" if already_today else "ACTIVE")
+
+        target_key = today_key if today_key in entitlements else "PROVIDER_ACCESS"
+        used_val = int(redeemed.get(target_key, 0))
+        already_today = (used_val >= 1) and (not allow_reentry)
+        return (not already_today), already_today, target_key, today_iso, ("YA INGRESÓ HOY" if already_today else "ACTIVE")
+
     # ------------------------------------------------------------------
     # Private Validator Module: Online Check-in + Offline Contingency
     # ------------------------------------------------------------------
@@ -802,15 +1068,13 @@ def create_accreditation_app(
             cred = await db.scalar(query)
 
             if cred is None:
-                dni_candidate = _extract_potential_dni(raw_code)
-                if dni_candidate:
-                    cred = await _resolve_credential_by_dni(
-                        db,
-                        tenant_id=actor.tenant_id,
-                        event_id=payload.event_id,
-                        dni_digits=dni_candidate,
-                        role=actor.role,
-                    )
+                cred = await _resolve_credential_by_document_or_dni(
+                    db,
+                    tenant_id=actor.tenant_id,
+                    event_id=payload.event_id,
+                    raw_input=raw_code,
+                    role=actor.role,
+                )
 
         if cred is None:
             raise HTTPException(
@@ -834,10 +1098,17 @@ def create_accreditation_app(
             .limit(1)
         )
 
-        is_already_redeemed = any(int(v) >= int(entitlements.get(k, 1)) for k, v in redeemed.items() if k in entitlements)
-        can_redeem = (cred.status == "ACTIVE") and not (
-            all(int(redeemed.get(k, 0)) >= int(qty) for k, qty in entitlements.items())
-        )
+        if cred.holder_type == "PROVIDER":
+            can_redeem, is_already_redeemed, _target_key, _today_iso, status_label = await _check_provider_date_eligibility(
+                db, cred, entitlements, redeemed
+            )
+            eff_status = status_label
+        else:
+            is_already_redeemed = any(int(v) >= int(entitlements.get(k, 1)) for k, v in redeemed.items() if k in entitlements)
+            can_redeem = (cred.status == "ACTIVE") and not (
+                all(int(redeemed.get(k, 0)) >= int(qty) for k, qty in entitlements.items())
+            )
+            eff_status = cred.status
 
         display_short_code = cred.short_code or f"EP-{cred.id[:8].upper()}"
 
@@ -851,7 +1122,7 @@ def create_accreditation_app(
             holder_type=cred.holder_type,
             company_label=cred.company_label,
             valid_day_scope=cred.valid_day_scope,
-            status=cred.status,
+            status=eff_status,
             entitlements=entitlements,
             redeemed=redeemed,
             is_already_redeemed=is_already_redeemed,
@@ -897,15 +1168,13 @@ def create_accreditation_app(
                 cred_query = cred_query.where(Credential.tenant_id == actor.tenant_id)
             found_cred = await db.scalar(cred_query)
             if found_cred is None:
-                dni_candidate = _extract_potential_dni(token_or_code)
-                if dni_candidate:
-                    found_cred = await _resolve_credential_by_dni(
-                        db,
-                        tenant_id=actor.tenant_id,
-                        event_id=payload.event_id,
-                        dni_digits=dni_candidate,
-                        role=actor.role,
-                    )
+                found_cred = await _resolve_credential_by_document_or_dni(
+                    db,
+                    tenant_id=actor.tenant_id,
+                    event_id=payload.event_id,
+                    raw_input=token_or_code,
+                    role=actor.role,
+                )
             if found_cred is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -928,30 +1197,46 @@ def create_accreditation_app(
             entitlements: dict[str, int] = json.loads(cred.entitlements_json)
             redeemed: dict[str, int] = json.loads(cred.redeemed_json)
 
-            target_code, allowed, used = _resolve_entitlement_target(
-                entitlements, redeemed, payload.entitlement_code
-            )
-
-            if allowed <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Credential does not include '{payload.entitlement_code}'.",
+            if cred.holder_type == "PROVIDER":
+                can_redeem_prov, already_today, target_code, today_iso, status_label = await _check_provider_date_eligibility(
+                    db, cred, entitlements, redeemed
                 )
-            if used >= allowed:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Entitlement '{target_code}' already fully redeemed ({used}/{allowed}).",
+                if not can_redeem_prov:
+                    if already_today:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Proveedor ya registró su ingreso para hoy ({today_iso}).",
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=status_label,
+                    )
+                redeemed[target_code] = int(redeemed.get(target_code, 0)) + 1
+            else:
+                target_code, allowed, used = _resolve_entitlement_target(
+                    entitlements, redeemed, payload.entitlement_code
                 )
 
-            redeemed[target_code] = used + 1
-            if target_code != payload.entitlement_code:
-                redeemed[payload.entitlement_code] = int(redeemed.get(payload.entitlement_code, 0)) + 1
-            if target_code == "ENTRY":
-                non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY"}
-                for k in entitlements.keys():
-                    if k not in non_entry_exclusions and redeemed.get(k, 0) < entitlements.get(k, 0):
-                        redeemed[k] = int(redeemed.get(k, 0)) + 1
-                        break
+                if allowed <= 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Credential does not include '{payload.entitlement_code}'.",
+                    )
+                if used >= allowed:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Entitlement '{target_code}' already fully redeemed ({used}/{allowed}).",
+                    )
+
+                redeemed[target_code] = used + 1
+                if target_code != payload.entitlement_code:
+                    redeemed[payload.entitlement_code] = int(redeemed.get(payload.entitlement_code, 0)) + 1
+                if target_code == "ENTRY":
+                    non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY"}
+                    for k in entitlements.keys():
+                        if k not in non_entry_exclusions and redeemed.get(k, 0) < entitlements.get(k, 0):
+                            redeemed[k] = int(redeemed.get(k, 0)) + 1
+                            break
 
             res = await db.execute(
                 update(Credential)
@@ -1256,6 +1541,7 @@ def create_accreditation_app(
         by_holder_type: dict[str, dict[str, int]] = {
             "PARTICIPANT": {"total": 0, "checked_in": 0},
             "STAFF": {"total": 0, "checked_in": 0},
+            "PROVIDER": {"total": 0, "checked_in": 0},
         }
         checked_in_entry = 0
         for c in creds:
@@ -1264,7 +1550,8 @@ def create_accreditation_app(
             ht = c.holder_type if c.holder_type in by_holder_type else "PARTICIPANT"
             by_holder_type[ht]["total"] += 1
             redeemed = json.loads(c.redeemed_json or "{}")
-            if int(redeemed.get("ENTRY", 0)) > 0 or int(redeemed.get("STAFF_ACCESS", 0)) > 0:
+            has_provider_scan = any(k.startswith("DAY_") and int(v) > 0 for k, v in redeemed.items()) or int(redeemed.get("PROVIDER_ACCESS", 0)) > 0
+            if int(redeemed.get("ENTRY", 0)) > 0 or int(redeemed.get("STAFF_ACCESS", 0)) > 0 or has_provider_scan:
                 checked_in_entry += 1
                 by_holder_type[ht]["checked_in"] += 1
 
@@ -1462,8 +1749,423 @@ def create_accreditation_app(
         """Delete all accreditation records related to an event in safe FK order."""
         await db.execute(delete(CheckInLog).where(CheckInLog.event_id == event_id))
         await db.execute(delete(Credential).where(Credential.event_id == event_id))
+        await db.execute(delete(ProviderAccreditation).where(ProviderAccreditation.event_id == event_id))
+        await db.execute(delete(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id))
         await db.execute(delete(StaffMember).where(StaffMember.event_id == event_id))
         await db.execute(delete(AccreditedCompany).where(AccreditedCompany.event_id == event_id))
+
+    # ------------------------------------------------------------------
+    # Proveedores & Producción (Google Sheets Sync & Date-Based Entry)
+    # ------------------------------------------------------------------
+    @app.get(
+        "/api/v1/accreditation/events/{event_id}/providers/config",
+        response_model=ProviderSheetConfigResponse | None,
+    )
+    async def get_provider_sheet_config(
+        event_id: str,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> ProviderSheetConfigResponse | None:
+        q = select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id)
+        if actor.role != Role.SUPERADMIN:
+            q = q.where(ProviderSheetConfig.tenant_id == actor.tenant_id)
+        cfg_row = await db.scalar(q.limit(1))
+        if not cfg_row:
+            return None
+        return ProviderSheetConfigResponse(
+            event_id=cfg_row.event_id,
+            sheet_url=cfg_row.sheet_url,
+            sheet_id=cfg_row.sheet_id,
+            gid=cfg_row.gid,
+            timezone_name=cfg_row.timezone_name,
+            strict_date_check=cfg_row.strict_date_check,
+            allow_reentry_same_day=cfg_row.allow_reentry_same_day,
+            last_synced_at=cfg_row.last_synced_at,
+            last_sync_count=cfg_row.last_sync_count,
+            last_sync_summary=json.loads(cfg_row.last_sync_summary) if cfg_row.last_sync_summary else None,
+        )
+
+    @app.put(
+        "/api/v1/accreditation/events/{event_id}/providers/config",
+        response_model=ProviderSheetConfigResponse,
+    )
+    async def save_provider_sheet_config(
+        event_id: str,
+        payload: ProviderSheetConfigRequest,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> ProviderSheetConfigResponse:
+        try:
+            sheet_id, gid = _parse_google_sheet_url(payload.sheet_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+        cfg_row = await db.scalar(
+            select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
+        )
+        if cfg_row is None:
+            cfg_row = ProviderSheetConfig(
+                tenant_id=actor.tenant_id,
+                event_id=event_id,
+                sheet_url=payload.sheet_url.strip(),
+                sheet_id=sheet_id,
+                gid=gid,
+                timezone_name=payload.timezone_name.strip() or "America/Lima",
+                strict_date_check=payload.strict_date_check,
+                allow_reentry_same_day=payload.allow_reentry_same_day,
+            )
+            db.add(cfg_row)
+        else:
+            if actor.role != Role.SUPERADMIN and cfg_row.tenant_id != actor.tenant_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No autorizado para este evento.")
+            cfg_row.sheet_url = payload.sheet_url.strip()
+            cfg_row.sheet_id = sheet_id
+            cfg_row.gid = gid
+            cfg_row.timezone_name = payload.timezone_name.strip() or "America/Lima"
+            cfg_row.strict_date_check = payload.strict_date_check
+            cfg_row.allow_reentry_same_day = payload.allow_reentry_same_day
+
+        await db.commit()
+        await db.refresh(cfg_row)
+        return ProviderSheetConfigResponse(
+            event_id=cfg_row.event_id,
+            sheet_url=cfg_row.sheet_url,
+            sheet_id=cfg_row.sheet_id,
+            gid=cfg_row.gid,
+            timezone_name=cfg_row.timezone_name,
+            strict_date_check=cfg_row.strict_date_check,
+            allow_reentry_same_day=cfg_row.allow_reentry_same_day,
+            last_synced_at=cfg_row.last_synced_at,
+            last_sync_count=cfg_row.last_sync_count,
+            last_sync_summary=json.loads(cfg_row.last_sync_summary) if cfg_row.last_sync_summary else None,
+        )
+
+    @app.post("/api/v1/accreditation/events/{event_id}/providers/sync")
+    async def sync_providers_from_google_sheets(
+        event_id: str,
+        payload: ProviderSheetConfigRequest | None = None,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Fetch live Google Sheets CSV and sync Production/Provider credentials with date-based access."""
+        cfg_row = await db.scalar(
+            select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
+        )
+        if payload is not None:
+            try:
+                sheet_id, gid = _parse_google_sheet_url(payload.sheet_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            if cfg_row is None:
+                cfg_row = ProviderSheetConfig(
+                    tenant_id=actor.tenant_id,
+                    event_id=event_id,
+                    sheet_url=payload.sheet_url.strip(),
+                    sheet_id=sheet_id,
+                    gid=gid,
+                    timezone_name=payload.timezone_name.strip() or "America/Lima",
+                    strict_date_check=payload.strict_date_check,
+                    allow_reentry_same_day=payload.allow_reentry_same_day,
+                )
+                db.add(cfg_row)
+            else:
+                if actor.role != Role.SUPERADMIN and cfg_row.tenant_id != actor.tenant_id:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No autorizado para este evento.")
+                cfg_row.sheet_url = payload.sheet_url.strip()
+                cfg_row.sheet_id = sheet_id
+                cfg_row.gid = gid
+                cfg_row.timezone_name = payload.timezone_name.strip() or "America/Lima"
+                cfg_row.strict_date_check = payload.strict_date_check
+                cfg_row.allow_reentry_same_day = payload.allow_reentry_same_day
+            await db.flush()
+        elif cfg_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Primero guarda o envía el enlace de Google Sheets para este evento.",
+            )
+
+        export_url = f"https://docs.google.com/spreadsheets/d/{cfg_row.sheet_id}/export?format=csv&gid={cfg_row.gid}"
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                resp = await client.get(export_url, headers={"User-Agent": "EventPass-Sync/1.0"})
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"No se pudo conectar con Google Sheets: {exc}",
+            ) from exc
+
+        if resp.status_code in (401, 403):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Google Sheets devolvió Acceso Denegado (401/403). Configura la hoja como 'Cualquier persona con el enlace -> Lector'.",
+            )
+        if resp.status_code != 200:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Error al descargar Google Sheets (HTTP {resp.status_code}).",
+            )
+
+        try:
+            records = _parse_provider_sheet_csv(resp.content.decode("utf-8", errors="replace"))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+        eff_tenant_id = cfg_row.tenant_id
+        existing_rows = list(
+            await db.scalars(
+                select(ProviderAccreditation).where(ProviderAccreditation.event_id == event_id)
+            )
+        )
+        by_dni_idx = {r.dni_blind_index: r for r in existing_rows}
+
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(days=90)
+        created_count = 0
+        updated_count = 0
+        deactivated_count = 0
+        seen_dni_indices: set[str] = set()
+
+        for rec in records:
+            dni_idx = pii_crypto.blind_index_dni(eff_tenant_id, event_id, rec["dni"])
+            seen_dni_indices.add(dni_idx)
+            dni_last4 = rec["dni"][-4:] if len(rec["dni"]) >= 4 else rec["dni"]
+
+            entitlements: dict[str, int] = {"PROVIDER_ACCESS": 1}
+            for iso_d in rec["authorized_dates"]:
+                entitlements[f"DAY_{iso_d}"] = 1
+            has_dates = len(rec["authorized_dates"]) > 0
+
+            prov = by_dni_idx.get(dni_idx)
+            if prov is None:
+                prov = ProviderAccreditation(
+                    tenant_id=eff_tenant_id,
+                    event_id=event_id,
+                    dni_blind_index=dni_idx,
+                    dni_encrypted=pii_crypto.encrypt(rec["dni"]),
+                    dni_last4=dni_last4,
+                    first_name=rec["first_name"][:120],
+                    paternal_surname=rec["paternal_surname"][:120],
+                    maternal_surname=rec["maternal_surname"][:120],
+                    full_name=rec["full_name"][:240],
+                    company_name=rec["company_name"][:160],
+                    location_area=rec["location_area"][:120] if rec["location_area"] else None,
+                    responsible_name=rec["responsible_name"][:120] if rec["responsible_name"] else None,
+                    authorized_dates_json=json.dumps(rec["authorized_dates"]),
+                    authorized_phases_json=json.dumps(rec["authorized_phases"]),
+                    valid_day_scope=rec["valid_day_scope"],
+                    is_active=has_dates,
+                    synced_at=now,
+                )
+                db.add(prov)
+                await db.flush()
+
+                cid = str(uuid.uuid4())
+                short_code = _generate_short_code("PRV")
+                qr_token = sign_qr_credential(
+                    qr_priv_key,
+                    cred_id=cid,
+                    tenant_id=eff_tenant_id,
+                    event_id=event_id,
+                    holder_type="PROVIDER",
+                    dni_last4=dni_last4,
+                    entitlements=entitlements,
+                    expires_at=expires_at,
+                )
+                cred = Credential(
+                    id=cid,
+                    tenant_id=eff_tenant_id,
+                    event_id=event_id,
+                    holder_type="PROVIDER",
+                    holder_ref_id=prov.id,
+                    display_name=rec["full_name"][:150],
+                    company_label=rec["company_name"][:160],
+                    dni_last4=dni_last4,
+                    dni_blind_index=dni_idx,
+                    valid_day_scope=rec["valid_day_scope"],
+                    short_code=short_code,
+                    entitlements_json=json.dumps(entitlements),
+                    redeemed_json="{}",
+                    status="ACTIVE" if has_dates else "REVOKED",
+                    qr_token=qr_token,
+                    expires_at=expires_at,
+                )
+                db.add(cred)
+                prov.credential_id = cid
+                by_dni_idx[dni_idx] = prov
+                created_count += 1
+            else:
+                prov.first_name = rec["first_name"][:120]
+                prov.paternal_surname = rec["paternal_surname"][:120]
+                prov.maternal_surname = rec["maternal_surname"][:120]
+                prov.full_name = rec["full_name"][:240]
+                prov.company_name = rec["company_name"][:160]
+                prov.location_area = rec["location_area"][:120] if rec["location_area"] else None
+                prov.responsible_name = rec["responsible_name"][:120] if rec["responsible_name"] else None
+                prov.authorized_dates_json = json.dumps(rec["authorized_dates"])
+                prov.authorized_phases_json = json.dumps(rec["authorized_phases"])
+                prov.valid_day_scope = rec["valid_day_scope"]
+                prov.is_active = has_dates
+                prov.synced_at = now
+
+                if prov.credential_id:
+                    cred = await db.scalar(select(Credential).where(Credential.id == prov.credential_id).limit(1))
+                    if cred:
+                        cred.display_name = rec["full_name"][:150]
+                        cred.company_label = rec["company_name"][:160]
+                        cred.valid_day_scope = rec["valid_day_scope"]
+                        cred.entitlements_json = json.dumps(entitlements)
+                        cred.status = "ACTIVE" if has_dates else "REVOKED"
+                updated_count += 1
+
+        # Deactivate providers removed from the Google Sheet
+        for dni_idx, prov in by_dni_idx.items():
+            if dni_idx not in seen_dni_indices and prov.is_active:
+                prov.is_active = False
+                prov.synced_at = now
+                if prov.credential_id:
+                    await db.execute(
+                        update(Credential).where(Credential.id == prov.credential_id).values(status="REVOKED")
+                    )
+                deactivated_count += 1
+
+        summary = {
+            "total_parsed": len(records),
+            "created": created_count,
+            "updated": updated_count,
+            "deactivated": deactivated_count,
+        }
+        cfg_row.last_synced_at = now
+        cfg_row.last_sync_count = len(records)
+        cfg_row.last_sync_summary = json.dumps(summary)
+        await db.commit()
+
+        await audit.record(
+            tenant_id=actor.tenant_id,
+            service=cfg.service_name,
+            action="PROVIDER_SHEET_SYNCED",
+            actor_id=actor.user_id,
+            actor_role=actor.role.value,
+            resource_type="event",
+            resource_id=event_id,
+            metadata=summary,
+        )
+        return {"ok": True, "synced_at": now.isoformat(), **summary}
+
+    @app.get(
+        "/api/v1/accreditation/events/{event_id}/providers",
+        response_model=list[ProviderAccreditationItem],
+    )
+    async def list_provider_accreditations(
+        event_id: str,
+        search: str | None = None,
+        date_filter: str | None = None,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> list[ProviderAccreditationItem]:
+        cfg_row = await db.scalar(
+            select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
+        )
+        tz_name = cfg_row.timezone_name if cfg_row else "America/Lima"
+        today_iso = _today_iso_in_tz(tz_name)
+        today_key = f"DAY_{today_iso}"
+
+        q = select(ProviderAccreditation).where(ProviderAccreditation.event_id == event_id)
+        if actor.role != Role.SUPERADMIN:
+            q = q.where(ProviderAccreditation.tenant_id == actor.tenant_id)
+        provs = list(await db.scalars(q.order_by(ProviderAccreditation.company_name.asc(), ProviderAccreditation.full_name.asc())))
+
+        cred_ids = [p.credential_id for p in provs if p.credential_id]
+        cred_map: dict[str, Credential] = {}
+        if cred_ids:
+            creds = list(await db.scalars(select(Credential).where(Credential.id.in_(cred_ids))))
+            cred_map = {c.id: c for c in creds}
+
+        needle = (search or "").strip().lower()
+        items: list[ProviderAccreditationItem] = []
+        for p in provs:
+            auth_dates: list[str] = json.loads(p.authorized_dates_json or "[]")
+            auth_phases: dict[str, str] = json.loads(p.authorized_phases_json or "{}")
+            if date_filter and date_filter not in auth_dates:
+                continue
+            if needle:
+                hay = f"{p.full_name} {p.company_name} {p.dni_last4} {p.responsible_name or ''} {p.location_area or ''}".lower()
+                if needle not in hay:
+                    continue
+
+            cred = cred_map.get(p.credential_id) if p.credential_id else None
+            redeemed = json.loads(cred.redeemed_json or "{}") if cred else {}
+            checked_dates = sorted(k[4:] for k, v in redeemed.items() if k.startswith("DAY_") and int(v) > 0)
+            items.append(
+                ProviderAccreditationItem(
+                    id=p.id,
+                    full_name=p.full_name,
+                    first_name=p.first_name,
+                    paternal_surname=p.paternal_surname,
+                    maternal_surname=p.maternal_surname,
+                    dni_last4=p.dni_last4,
+                    company_name=p.company_name,
+                    location_area=p.location_area,
+                    responsible_name=p.responsible_name,
+                    authorized_dates=auth_dates,
+                    authorized_phases=auth_phases,
+                    valid_day_scope=p.valid_day_scope,
+                    short_code=cred.short_code if cred else None,
+                    credential_id=p.credential_id,
+                    is_active=p.is_active,
+                    checked_in_today=int(redeemed.get(today_key, 0)) > 0,
+                    checked_in_dates=checked_dates,
+                    synced_at=p.synced_at,
+                )
+            )
+        return items
+
+    @app.post("/api/v1/accreditation/events/{event_id}/providers/reset-date")
+    async def reset_provider_date_checkins(
+        event_id: str,
+        payload: ProviderResetDatesRequest,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Reset daily check-in counter for a specific date (defaults to today) across providers or one provider."""
+        cfg_row = await db.scalar(
+            select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
+        )
+        tz_name = cfg_row.timezone_name if cfg_row else "America/Lima"
+        target_date = (payload.target_date or "").strip() or _today_iso_in_tz(tz_name)
+        day_key = f"DAY_{target_date}"
+
+        q = select(ProviderAccreditation).where(ProviderAccreditation.event_id == event_id)
+        if actor.role != Role.SUPERADMIN:
+            q = q.where(ProviderAccreditation.tenant_id == actor.tenant_id)
+        if payload.provider_id:
+            q = q.where(ProviderAccreditation.id == payload.provider_id)
+        provs = list(await db.scalars(q))
+
+        cred_ids = [p.credential_id for p in provs if p.credential_id]
+        reset_count = 0
+        if cred_ids:
+            creds = list(await db.scalars(select(Credential).where(Credential.id.in_(cred_ids))))
+            for c in creds:
+                redeemed = json.loads(c.redeemed_json or "{}")
+                if day_key in redeemed:
+                    del redeemed[day_key]
+                    c.redeemed_json = json.dumps(redeemed)
+                    c.version += 1
+                    reset_count += 1
+            await db.commit()
+
+        await audit.record(
+            tenant_id=actor.tenant_id,
+            service=cfg.service_name,
+            action="PROVIDER_DATE_RESET",
+            actor_id=actor.user_id,
+            actor_role=actor.role.value,
+            resource_type="event",
+            resource_id=event_id,
+            metadata={"target_date": target_date, "reset_count": reset_count},
+        )
+        return {"ok": True, "target_date": target_date, "reset_count": reset_count}
 
     @app.delete("/api/v1/accreditation/events/{event_id}")
     async def delete_tenant_event_accreditation(
@@ -1496,6 +2198,8 @@ def create_accreditation_app(
         """SuperAdmin endpoint to delete all accreditation records belonging to a tenant."""
         await db.execute(delete(CheckInLog).where(CheckInLog.tenant_id == tenant_id))
         await db.execute(delete(Credential).where(Credential.tenant_id == tenant_id))
+        await db.execute(delete(ProviderAccreditation).where(ProviderAccreditation.tenant_id == tenant_id))
+        await db.execute(delete(ProviderSheetConfig).where(ProviderSheetConfig.tenant_id == tenant_id))
         await db.execute(delete(StaffMember).where(StaffMember.tenant_id == tenant_id))
         await db.execute(delete(AccreditedCompany).where(AccreditedCompany.tenant_id == tenant_id))
         await db.commit()
