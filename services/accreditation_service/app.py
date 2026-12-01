@@ -285,11 +285,11 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
         if not row:
             continue
         raw_dni = (row[col_dni] if col_dni < len(row) else "").strip().upper()
-        raw_dni = re.sub(r"[\s\-]", "", raw_dni)
+        raw_dni = re.sub(r"[^A-Z0-9]", "", raw_dni)
         first_name = (row[col_first] if col_first < len(row) else "").strip()
         paternal = (row[col_pat] if col_pat is not None and col_pat < len(row) else "").strip()
         maternal = (row[col_mat] if col_mat is not None and col_mat < len(row) else "").strip()
-        if not raw_dni or not (first_name or paternal):
+        if len(raw_dni) < 6 or len(raw_dni) > 20 or not (first_name or paternal):
             continue
 
         # Normalize 7-digit numeric Peruvian DNI (Excel/Sheets drops leading zero)
@@ -1936,10 +1936,15 @@ def create_accreditation_app(
         created_count = 0
         updated_count = 0
         deactivated_count = 0
+        skipped_count = 0
         seen_dni_indices: set[str] = set()
 
         for rec in records:
-            dni_idx = pii_crypto.blind_index_dni(eff_tenant_id, event_id, rec["dni"])
+            try:
+                dni_idx = pii_crypto.blind_index_dni(eff_tenant_id, event_id, rec["dni"])
+            except ValueError:
+                skipped_count += 1
+                continue
             seen_dni_indices.add(dni_idx)
             dni_last4 = rec["dni"][-4:] if len(rec["dni"]) >= 4 else rec["dni"]
 
