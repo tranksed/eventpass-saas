@@ -194,6 +194,7 @@ services:
     networks:
       - service_mesh
       - private_data
+      - public_edge
 
   audit-service:
     build:

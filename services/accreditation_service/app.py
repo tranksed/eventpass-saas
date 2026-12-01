@@ -1909,7 +1909,10 @@ def create_accreditation_app(
         try:
             records = _parse_provider_sheet_csv(resp.content.decode("utf-8", errors="replace"))
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{exc} (Pestaña consultada: gid={cfg_row.gid}. Si tu hoja tiene varias pestañas, pega el enlace completo con '#gid=...' de la pestaña correcta.)",
+            ) from exc
 
         eff_tenant_id = cfg_row.tenant_id
         existing_rows = list(
