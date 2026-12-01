@@ -93,7 +93,8 @@ async def _ensure_accreditation_schema_columns(conn: AsyncConnection) -> None:
             await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN IF NOT EXISTS invite_token_encrypted VARCHAR(512)"))
             await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS short_code VARCHAR(24)"))
             await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS dni_blind_index VARCHAR(64)"))
-            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS valid_day_scope VARCHAR(60)"))
+            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS valid_day_scope VARCHAR(160)"))
+            await conn.execute(text("ALTER TABLE credentials ALTER COLUMN valid_day_scope TYPE VARCHAR(160)"))
         else:
             async with conn.begin_nested():
                 await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN invite_token_encrypted VARCHAR(512)"))
@@ -279,7 +280,7 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
         raise ValueError("No se encontraron columnas de fechas válidas (ej. '3 dic 2026', '03/12/2026') en la hoja.")
 
     valid_marks = {"X", "SI", "SÍ", "1", "TRUE", "OK", "✓", "✔"}
-    records: list[dict] = []
+    records_by_dni: dict[str, dict] = {}
     for row in rows[header_idx + 1 :]:
         if not row:
             continue
@@ -311,8 +312,17 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
                 auth_phases[iso_date] = phase_label
 
         full_name = " ".join(p for p in (first_name, paternal, maternal) if p).strip()
-        records.append(
-            {
+        if norm_dni in records_by_dni:
+            existing = records_by_dni[norm_dni]
+            merged_phases = {**existing["authorized_phases"], **auth_phases}
+            merged_dates = sorted(set(existing["authorized_dates"]) | set(auth_dates))
+            existing["authorized_dates"] = merged_dates
+            existing["authorized_phases"] = merged_phases
+            existing["valid_day_scope"] = _format_provider_day_scope(merged_dates, merged_phases)
+            if company and company not in existing["company_name"]:
+                existing["company_name"] = f"{existing['company_name']} / {company}"[:160]
+        else:
+            records_by_dni[norm_dni] = {
                 "dni": norm_dni,
                 "first_name": first_name,
                 "paternal_surname": paternal,
@@ -325,8 +335,7 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
                 "authorized_phases": auth_phases,
                 "valid_day_scope": _format_provider_day_scope(auth_dates, auth_phases),
             }
-        )
-    return records
+    return list(records_by_dni.values())
 
 
 def create_accreditation_app(
