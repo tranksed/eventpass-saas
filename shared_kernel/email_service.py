@@ -7,7 +7,8 @@ the event branding / logo, and dispatches them via SMTP or local simulation.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+import base64
+from datetime import datetime, timezone
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -263,35 +264,44 @@ def render_staff_credential_email_html(
 </html>"""
 
 
-def _send_smtp_sync(
-    settings: BaseServiceSettings,
+def _build_mime_message(
+    settings: Any,
     to_email: str,
     subject: str,
     html_body: str,
     qr_png_bytes: bytes | None = None,
-) -> dict[str, Any]:
-    """Synchronous SMTP worker execution."""
+) -> MIMEMultipart:
+    """Build a MIME multipart/related email with optional inline QR PNG."""
     msg = MIMEMultipart("related")
     msg["Subject"] = subject
-    from_header = f"{settings.smtp_from_name} <{settings.smtp_from_email}>" if settings.smtp_from_name else settings.smtp_from_email
-    msg["From"] = from_header
+    from_email = getattr(settings, "smtp_from_email", "") or "tickets@eventpass.pe"
+    from_name = getattr(settings, "smtp_from_name", "")
+    msg["From"] = f"{from_name} <{from_email}>" if from_name else from_email
     msg["To"] = to_email
 
-    # Attach alternative/html
-    html_part = MIMEText(html_body, "html", "utf-8")
-    msg.attach(html_part)
-
-    # Attach embedded QR image
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
     if qr_png_bytes:
         img_part = MIMEImage(qr_png_bytes, _subtype="png")
         img_part.add_header("Content-ID", "<ticket_qr>")
         img_part.add_header("Content-Disposition", "inline", filename="ticket-qr.png")
         msg.attach(img_part)
+    return msg
+
+
+def _send_smtp_sync(
+    settings: Any,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_png_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Synchronous classic SMTP worker execution."""
+    msg = _build_mime_message(settings, to_email, subject, html_body, qr_png_bytes)
 
     if settings.smtp_use_ssl or settings.smtp_port == 465:
-        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10.0)
+        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15.0)
     else:
-        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10.0)
+        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15.0)
 
     try:
         if settings.smtp_use_tls and not settings.smtp_use_ssl and settings.smtp_port != 465:
@@ -299,12 +309,249 @@ def _send_smtp_sync(
         if settings.smtp_user and settings.smtp_password:
             server.login(settings.smtp_user, settings.smtp_password)
         server.send_message(msg)
-        return {"status": "delivered", "recipient": to_email, "provider": "smtp"}
+        return {"status": "delivered", "recipient": to_email, "provider": "smtp_basic"}
     finally:
         try:
             server.quit()
         except Exception:
             pass
+
+
+def _send_smtp_oauth2_sync(
+    settings: Any,
+    access_token: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_png_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Synchronous SMTP XOAUTH2 worker execution (Microsoft 365 / Google Workspace)."""
+    msg = _build_mime_message(settings, to_email, subject, html_body, qr_png_bytes)
+    provider = getattr(settings, "email_provider", "OTHER")
+    host = (getattr(settings, "smtp_host", "") or "").strip()
+    if not host:
+        host = "smtp.office365.com" if provider == "MICROSOFT_365" else "smtp.gmail.com"
+    port = int(getattr(settings, "smtp_port", 587) or 587)
+    user = (getattr(settings, "smtp_user", "") or getattr(settings, "smtp_from_email", "")).strip()
+
+    auth_str = f"user={user}\x01auth=Bearer {access_token}\x01\x01"
+    auth_b64 = base64.b64encode(auth_str.encode("utf-8")).decode("ascii")
+
+    if getattr(settings, "smtp_use_ssl", False) or port == 465:
+        server = smtplib.SMTP_SSL(host, port, timeout=15.0)
+    else:
+        server = smtplib.SMTP(host, port, timeout=15.0)
+
+    try:
+        server.ehlo()
+        if not getattr(settings, "smtp_use_ssl", False) and port != 465:
+            server.starttls()
+            server.ehlo()
+        code, resp = server.docmd("AUTH", f"XOAUTH2 {auth_b64}")
+        if code != 235:
+            raise RuntimeError(f"SMTP XOAUTH2 auth failed ({code}): {resp.decode('utf-8', errors='replace')}")
+        server.send_message(msg)
+        return {"status": "delivered", "recipient": to_email, "provider": f"smtp_oauth2:{provider.lower()}"}
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            pass
+
+
+async def _get_microsoft_oauth_token(settings: Any, scope: str) -> str:
+    """Obtain an OAuth2 access token for Microsoft 365 (client_credentials or refresh_token)."""
+    tenant_id = (getattr(settings, "oauth_tenant_id", "") or "common").strip()
+    client_id = (getattr(settings, "oauth_client_id", "") or "").strip()
+    client_secret = (getattr(settings, "oauth_client_secret", "") or "").strip()
+    refresh_token = (getattr(settings, "oauth_refresh_token", "") or "").strip()
+
+    if not client_id or (not client_secret and not refresh_token):
+        raise ValueError("Microsoft 365 requiere Client ID y Client Secret (o Refresh Token).")
+
+    token_url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
+    form_data: dict[str, str] = {"client_id": client_id, "scope": scope}
+    if refresh_token:
+        form_data["grant_type"] = "refresh_token"
+        form_data["refresh_token"] = refresh_token
+        if client_secret:
+            form_data["client_secret"] = client_secret
+    else:
+        form_data["grant_type"] = "client_credentials"
+        form_data["client_secret"] = client_secret
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(token_url, data=form_data)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Microsoft OAuth2 error ({resp.status_code}): {resp.text[:300]}")
+    return resp.json()["access_token"]
+
+
+async def _get_google_oauth_token(settings: Any) -> str:
+    """Obtain an OAuth2 access token for Google Workspace using refresh_token."""
+    client_id = (getattr(settings, "oauth_client_id", "") or "").strip()
+    client_secret = (getattr(settings, "oauth_client_secret", "") or "").strip()
+    refresh_token = (getattr(settings, "oauth_refresh_token", "") or "").strip()
+    if not client_id or not client_secret or not refresh_token:
+        raise ValueError("Google Workspace requiere Client ID, Client Secret y Refresh Token.")
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Google OAuth2 error ({resp.status_code}): {resp.text[:300]}")
+    return resp.json()["access_token"]
+
+
+async def _send_microsoft_graph_async(
+    settings: Any,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_png_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Send email via Microsoft Graph API (/sendMail)."""
+    access_token = await _get_microsoft_oauth_token(settings, "https://graph.microsoft.com/.default")
+    from_email = (getattr(settings, "smtp_from_email", "") or "").strip()
+    refresh_token = (getattr(settings, "oauth_refresh_token", "") or "").strip()
+    endpoint = (
+        "https://graph.microsoft.com/v1.0/me/sendMail"
+        if refresh_token
+        else f"https://graph.microsoft.com/v1.0/users/{from_email}/sendMail"
+    )
+    message_obj: dict[str, Any] = {
+        "subject": subject,
+        "body": {"contentType": "HTML", "content": html_body},
+        "toRecipients": [{"emailAddress": {"address": to_email}}],
+    }
+    if qr_png_bytes:
+        message_obj["attachments"] = [
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": "ticket-qr.png",
+                "contentType": "image/png",
+                "contentBytes": base64.b64encode(qr_png_bytes).decode("ascii"),
+                "contentId": "ticket_qr",
+                "isInline": True,
+            }
+        ]
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            endpoint,
+            headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+            json={"message": message_obj, "saveToSentItems": True},
+        )
+    if resp.status_code not in (200, 202):
+        raise RuntimeError(f"Microsoft Graph API error ({resp.status_code}): {resp.text[:300]}")
+    return {"status": "delivered", "recipient": to_email, "provider": "microsoft_graph_api"}
+
+
+async def _send_gmail_api_async(
+    settings: Any,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_png_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Send email via Gmail API (users/me/messages/send)."""
+    access_token = await _get_google_oauth_token(settings)
+    msg = _build_mime_message(settings, to_email, subject, html_body, qr_png_bytes)
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+            json={"raw": raw_b64},
+        )
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f"Gmail API error ({resp.status_code}): {resp.text[:300]}")
+    return {"status": "delivered", "recipient": to_email, "provider": "gmail_api"}
+
+
+async def _send_custom_api_async(
+    settings: Any,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_png_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Send email via provider REST API (Resend, SendGrid, Brevo, or custom HTTPS endpoint)."""
+    preset = (getattr(settings, "api_provider_preset", "RESEND") or "RESEND").upper()
+    api_key = (getattr(settings, "api_key", "") or "").strip()
+    from_email = (getattr(settings, "smtp_from_email", "") or "tickets@eventpass.pe").strip()
+    from_name = (getattr(settings, "smtp_from_name", "") or "EventPass Tickets").strip()
+    if not api_key:
+        raise ValueError(f"Falta la API Key para el proveedor {preset}.")
+
+    qr_b64 = base64.b64encode(qr_png_bytes).decode("ascii") if qr_png_bytes else None
+
+    if preset == "RESEND":
+        url = "https://api.resend.com/emails"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body: dict[str, Any] = {
+            "from": f"{from_name} <{from_email}>" if from_name else from_email,
+            "to": [to_email],
+            "subject": subject,
+            "html": html_body,
+        }
+        if qr_b64:
+            body["attachments"] = [{"filename": "ticket-qr.png", "content": qr_b64, "content_id": "ticket_qr"}]
+    elif preset == "SENDGRID":
+        url = "https://api.sendgrid.com/v3/mail/send"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = {
+            "personalizations": [{"to": [{"email": to_email}]}],
+            "from": {"email": from_email, "name": from_name},
+            "subject": subject,
+            "content": [{"type": "text/html", "value": html_body}],
+        }
+        if qr_b64:
+            body["attachments"] = [
+                {
+                    "content": qr_b64,
+                    "type": "image/png",
+                    "filename": "ticket-qr.png",
+                    "disposition": "inline",
+                    "content_id": "ticket_qr",
+                }
+            ]
+    elif preset == "BREVO":
+        url = "https://api.brevo.com/v3/smtp/email"
+        headers = {"api-key": api_key, "Content-Type": "application/json"}
+        body = {
+            "sender": {"name": from_name, "email": from_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "htmlContent": html_body,
+        }
+        if qr_b64:
+            body["attachment"] = [{"name": "ticket-qr.png", "content": qr_b64}]
+    else:
+        url = (getattr(settings, "api_endpoint_url", "") or "").strip()
+        if not url:
+            raise ValueError("Debes ingresar la URL del endpoint API personalizado.")
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = {
+            "from_email": from_email,
+            "from_name": from_name,
+            "to_email": to_email,
+            "subject": subject,
+            "html_body": html_body,
+            "qr_png_base64": qr_b64,
+        }
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(url, headers=headers, json=body)
+    if resp.status_code not in (200, 201, 202):
+        raise RuntimeError(f"Email API {preset} error ({resp.status_code}): {resp.text[:300]}")
+    return {"status": "delivered", "recipient": to_email, "provider": f"api:{preset.lower()}"}
 
 
 async def send_email_async(
@@ -314,8 +561,12 @@ async def send_email_async(
     html_body: str,
     qr_png_bytes: bytes | None = None,
 ) -> dict[str, Any]:
-    """Dispatch email via SMTP (if configured) or simulation file log."""
-    if not settings.smtp_host or settings.smtp_host.strip() == "":
+    """Dispatch email via Microsoft Graph API, Gmail API, SMTP OAuth2, Custom API, classic SMTP, or local simulation."""
+    mode = (getattr(settings, "connection_mode", "SMTP_BASIC") or "SMTP_BASIC").upper()
+    provider = (getattr(settings, "email_provider", "OTHER") or "OTHER").upper()
+    smtp_host = (getattr(settings, "smtp_host", "") or "").strip()
+
+    if mode == "SMTP_BASIC" and not smtp_host:
         # Simulation mode: log and save copy for development/testing
         logger.info("[EMAIL SIMULATION] To: %s | Subject: %s", to_email, subject)
         try:
@@ -331,10 +582,30 @@ async def send_email_async(
             "status": "simulated",
             "recipient": to_email,
             "provider": "simulation",
-            "message": "Email encolado y simulado localmente (sin servidor SMTP externo configurado).",
+            "message": "Email encolado y simulado localmente (sin servidor de correo externo configurado).",
         }
 
     try:
+        if mode == "GRAPH_API":
+            return await _send_microsoft_graph_async(settings, to_email, subject, html_body, qr_png_bytes)
+        if mode == "GMAIL_API":
+            return await _send_gmail_api_async(settings, to_email, subject, html_body, qr_png_bytes)
+        if mode == "CUSTOM_API":
+            return await _send_custom_api_async(settings, to_email, subject, html_body, qr_png_bytes)
+        if mode == "SMTP_OAUTH2":
+            if provider == "MICROSOFT_365":
+                token = await _get_microsoft_oauth_token(settings, "https://outlook.office365.com/.default")
+            else:
+                token = await _get_google_oauth_token(settings)
+            return await asyncio.to_thread(
+                _send_smtp_oauth2_sync,
+                settings,
+                token,
+                to_email,
+                subject,
+                html_body,
+                qr_png_bytes,
+            )
         return await asyncio.to_thread(
             _send_smtp_sync,
             settings,
@@ -344,9 +615,10 @@ async def send_email_async(
             qr_png_bytes,
         )
     except Exception as exc:
-        logger.error("Error sending email via SMTP to %s: %s", to_email, exc)
+        logger.error("Error sending email (%s/%s) to %s: %s", provider, mode, to_email, exc)
         return {
             "status": "failed",
             "recipient": to_email,
+            "provider": f"{provider.lower()}:{mode.lower()}",
             "error": str(exc),
         }

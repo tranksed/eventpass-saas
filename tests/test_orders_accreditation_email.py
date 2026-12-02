@@ -1024,3 +1024,141 @@ async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, k
                 headers=headers,
             )
             assert ck2.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_multi_provider_email_config_and_delivery(tmp_path: Path, keys_dir: Path, monkeypatch):
+    """Test Microsoft 365 (Graph API), Google Workspace (Gmail API), and Custom API (Resend) email modes."""
+    from services.registration_service.app import create_registration_app
+    from services.registration_service.config import RegistrationSettings
+    import httpx
+
+    reg_settings = RegistrationSettings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'reg_email_modes.db'}",
+        keys_dir=keys_dir,
+        data_dir=tmp_path / "data",
+        internal_service_token="test-internal-token",
+    )
+    reg_app = create_registration_app(reg_settings)
+    priv_jwt, _ = ensure_ed25519_keypair(keys_dir, "jwt")
+    token, _ = issue_jwt(
+        priv_jwt,
+        subject="admin-mail",
+        tenant_id="tenant-mail",
+        role="ADMIN",
+        ttl_minutes=60,
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    called_urls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {"access_token": "tok-123", "id": "msg-1"}
+            self.text = "ok"
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **kw):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, url, **kw):
+            called_urls.append(url)
+            if "sendMail" in url:
+                return _FakeResp(202)
+            return _FakeResp(200)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    async with reg_app.router.lifespan_context(reg_app):
+        async with AsyncClient(transport=ASGITransport(app=reg_app), base_url="http://test") as client:
+            # 1. Microsoft 365 -> Graph API
+            put_m365 = await client.put(
+                "/api/v1/registration/email-config",
+                json={
+                    "smtp_enabled": True,
+                    "email_provider": "MICROSOFT_365",
+                    "connection_mode": "GRAPH_API",
+                    "smtp_from_email": "tickets@miempresa.pe",
+                    "smtp_from_name": "EventPass M365",
+                    "oauth_tenant_id": "tenant-guid-123",
+                    "oauth_client_id": "client-id-123",
+                    "oauth_client_secret": "super-secret-m365",
+                },
+                headers=headers,
+            )
+            assert put_m365.status_code == 200, put_m365.text
+            assert put_m365.json()["connection_mode"] == "GRAPH_API"
+            assert put_m365.json()["has_client_secret"] is True
+
+            test_m365 = await client.post(
+                "/api/v1/registration/email-config/test",
+                json={"recipient_email": "dest@prueba.pe"},
+                headers=headers,
+            )
+            assert test_m365.status_code == 200
+            assert test_m365.json()["status"] == "delivered"
+            assert test_m365.json()["provider"] == "microsoft_graph_api"
+            assert any("graph.microsoft.com" in u for u in called_urls)
+
+            # 2. Google Workspace -> Gmail API
+            called_urls.clear()
+            put_gws = await client.put(
+                "/api/v1/registration/email-config",
+                json={
+                    "smtp_enabled": True,
+                    "email_provider": "GOOGLE_WORKSPACE",
+                    "connection_mode": "GMAIL_API",
+                    "smtp_from_email": "tickets@miempresa.pe",
+                    "smtp_from_name": "EventPass GWS",
+                    "oauth_client_id": "google-client-id",
+                    "oauth_client_secret": "google-secret",
+                    "oauth_refresh_token": "1//refresh-token-xyz",
+                },
+                headers=headers,
+            )
+            assert put_gws.status_code == 200, put_gws.text
+            assert put_gws.json()["has_refresh_token"] is True
+
+            test_gws = await client.post(
+                "/api/v1/registration/email-config/test",
+                json={"recipient_email": "dest@prueba.pe"},
+                headers=headers,
+            )
+            assert test_gws.status_code == 200
+            assert test_gws.json()["status"] == "delivered"
+            assert test_gws.json()["provider"] == "gmail_api"
+            assert any("gmail.googleapis.com" in u for u in called_urls)
+
+            # 3. Other -> Custom API (Resend)
+            called_urls.clear()
+            put_res = await client.put(
+                "/api/v1/registration/email-config",
+                json={
+                    "smtp_enabled": True,
+                    "email_provider": "OTHER",
+                    "connection_mode": "CUSTOM_API",
+                    "smtp_from_email": "tickets@miempresa.pe",
+                    "smtp_from_name": "EventPass Resend",
+                    "api_provider_preset": "RESEND",
+                    "api_key": "re_test_123456",
+                },
+                headers=headers,
+            )
+            assert put_res.status_code == 200, put_res.text
+            assert put_res.json()["has_api_key"] is True
+
+            test_res = await client.post(
+                "/api/v1/registration/email-config/test",
+                json={"recipient_email": "dest@prueba.pe"},
+                headers=headers,
+            )
+            assert test_res.status_code == 200
+            assert test_res.json()["status"] == "delivered"
+            assert test_res.json()["provider"] == "api:resend"
+            assert any("api.resend.com" in u for u in called_urls)

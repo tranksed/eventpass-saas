@@ -161,6 +161,7 @@ services:
     networks:
       - service_mesh
       - private_data
+      - public_edge
 
   accreditation-service:
     build:

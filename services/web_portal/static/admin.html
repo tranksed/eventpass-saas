@@ -1183,36 +1183,25 @@
               <div class="ep-card p-3">
                 <form onsubmit="event.preventDefault(); saveEmailConfig();">
                   <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom border-secondary-subtle">
-                    <span class="fw-semibold"><i class="bi bi-gear text-info me-1"></i>Credenciales del Servidor SMTP</span>
+                    <span class="fw-semibold"><i class="bi bi-gear text-info me-1"></i>Proveedor y Modalidad de Conexión</span>
                     <div class="form-check form-switch mb-0">
                       <input class="form-check-input" type="checkbox" id="smtpEnabled" checked />
-                      <label class="form-check-label small" for="smtpEnabled">Activar SMTP</label>
+                      <label class="form-check-label small" for="smtpEnabled">Activar Envío</label>
                     </div>
                   </div>
 
-                  <div class="row g-2 mb-2">
-                    <div class="col-md-8">
-                      <label class="form-label small">Servidor SMTP (Host) *</label>
-                      <input id="smtpHost" class="form-control form-control-sm" placeholder="smtp.gmail.com / mail.miempresa.pe" required />
-                    </div>
-                    <div class="col-md-4">
-                      <label class="form-label small">Puerto *</label>
-                      <input id="smtpPort" type="number" class="form-control form-control-sm" placeholder="587" value="587" required />
-                    </div>
-                  </div>
-
-                  <div class="row g-2 mb-2">
+                  <div class="row g-2 mb-3">
                     <div class="col-md-6">
-                      <label class="form-label small">Usuario SMTP / Correo *</label>
-                      <input id="smtpUser" class="form-control form-control-sm" placeholder="tickets@miempresa.pe" />
+                      <label class="form-label small fw-semibold">Proveedor de Correo</label>
+                      <select id="emailProviderSelect" class="form-select form-select-sm" onchange="onEmailProviderChange()">
+                        <option value="MICROSOFT_365">Microsoft 365</option>
+                        <option value="GOOGLE_WORKSPACE">Google Workspace</option>
+                        <option value="OTHER" selected>Otros proveedores (cPanel, Zoho, Resend, etc.)</option>
+                      </select>
                     </div>
                     <div class="col-md-6">
-                      <label class="form-label small">Contraseña SMTP</label>
-                      <div class="input-group input-group-sm">
-                        <input id="smtpPassword" type="password" class="form-control form-control-sm" placeholder="Dejar en blanco para mantener" />
-                        <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility('smtpPassword')"><i class="bi bi-eye"></i></button>
-                      </div>
-                      <div id="smtpPassHint" class="form-text small text-secondary"></div>
+                      <label class="form-label small fw-semibold">Modalidad de Conexión</label>
+                      <select id="emailModeSelect" class="form-select form-select-sm" onchange="renderEmailModeFields()"></select>
                     </div>
                   </div>
 
@@ -1227,19 +1216,109 @@
                     </div>
                   </div>
 
-                  <div class="d-flex gap-4 mb-3">
-                    <div class="form-check">
-                      <input class="form-check-input" type="checkbox" id="smtpUseTls" checked />
-                      <label class="form-check-label small" for="smtpUseTls">Usar TLS (STARTTLS - Puerto 587)</label>
+                  <!-- OAuth 2.0 / Graph API / Gmail API Section -->
+                  <div id="emailOAuthSection" class="d-none border rounded-3 p-2 mb-3 bg-dark border-secondary-subtle">
+                    <div class="small fw-semibold text-info mb-2" id="emailOAuthTitle"><i class="bi bi-key me-1"></i>Credenciales OAuth 2.0</div>
+                    <div class="row g-2 mb-2">
+                      <div class="col-md-6" id="oauthTenantWrap">
+                        <label class="form-label small">Directory (Tenant) ID</label>
+                        <input id="oauthTenantId" class="form-control form-control-sm mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+                      </div>
+                      <div class="col-md-6">
+                        <label class="form-label small">Application (Client) ID *</label>
+                        <input id="oauthClientId" class="form-control form-control-sm mono" placeholder="Client ID de Azure / Google Cloud" />
+                      </div>
                     </div>
-                    <div class="form-check">
-                      <input class="form-check-input" type="checkbox" id="smtpUseSsl" />
-                      <label class="form-check-label small" for="smtpUseSsl">Usar SSL Directo (Puerto 465)</label>
+                    <div class="row g-2 mb-2">
+                      <div class="col-md-6">
+                        <label class="form-label small">Client Secret</label>
+                        <div class="input-group input-group-sm">
+                          <input id="oauthClientSecret" type="password" class="form-control form-control-sm" placeholder="Dejar en blanco para mantener" />
+                          <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility('oauthClientSecret')"><i class="bi bi-eye"></i></button>
+                        </div>
+                        <div id="oauthSecretHint" class="form-text small text-secondary"></div>
+                      </div>
+                      <div class="col-md-6">
+                        <label class="form-label small">Refresh Token <span class="text-secondary">(opc. para flujo delegado)</span></label>
+                        <div class="input-group input-group-sm">
+                          <input id="oauthRefreshToken" type="password" class="form-control form-control-sm" placeholder="Dejar en blanco para mantener" />
+                          <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility('oauthRefreshToken')"><i class="bi bi-eye"></i></button>
+                        </div>
+                        <div id="oauthRefreshHint" class="form-text small text-secondary"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Custom API Section (Resend / SendGrid / Brevo / Custom) -->
+                  <div id="emailCustomApiSection" class="d-none border rounded-3 p-2 mb-3 bg-dark border-secondary-subtle">
+                    <div class="small fw-semibold text-warning mb-2"><i class="bi bi-plug me-1"></i>API Transaccional del Proveedor</div>
+                    <div class="row g-2 mb-2">
+                      <div class="col-md-4">
+                        <label class="form-label small">Proveedor API</label>
+                        <select id="apiProviderPreset" class="form-select form-select-sm" onchange="toggleCustomApiUrl()">
+                          <option value="RESEND">Resend API</option>
+                          <option value="SENDGRID">SendGrid API</option>
+                          <option value="BREVO">Brevo API</option>
+                          <option value="CUSTOM">API HTTPS Propia</option>
+                        </select>
+                      </div>
+                      <div class="col-md-8">
+                        <label class="form-label small">API Key / Bearer Token</label>
+                        <div class="input-group input-group-sm">
+                          <input id="apiKeyInput" type="password" class="form-control form-control-sm" placeholder="re_... / SG.... / Dejar en blanco para mantener" />
+                          <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility('apiKeyInput')"><i class="bi bi-eye"></i></button>
+                        </div>
+                        <div id="apiKeyHint" class="form-text small text-secondary"></div>
+                      </div>
+                    </div>
+                    <div id="customApiUrlWrap" class="d-none">
+                      <label class="form-label small">Endpoint HTTPS Personalizado</label>
+                      <input id="apiEndpointUrl" class="form-control form-control-sm mono" placeholder="https://api.miempresa.pe/v1/send-email" />
+                    </div>
+                  </div>
+
+                  <!-- Classic SMTP / SMTP OAuth2 Host Section -->
+                  <div id="emailSmtpBasicSection">
+                    <div class="row g-2 mb-2">
+                      <div class="col-md-8">
+                        <label class="form-label small">Servidor SMTP (Host)</label>
+                        <input id="smtpHost" class="form-control form-control-sm" placeholder="smtp.office365.com / smtp.gmail.com / mail.miempresa.pe" />
+                      </div>
+                      <div class="col-md-4">
+                        <label class="form-label small">Puerto</label>
+                        <input id="smtpPort" type="number" class="form-control form-control-sm" placeholder="587" value="587" />
+                      </div>
+                    </div>
+
+                    <div class="row g-2 mb-2" id="smtpBasicCredsRow">
+                      <div class="col-md-6">
+                        <label class="form-label small">Usuario SMTP / Correo</label>
+                        <input id="smtpUser" class="form-control form-control-sm" placeholder="tickets@miempresa.pe" />
+                      </div>
+                      <div class="col-md-6" id="smtpPasswordWrap">
+                        <label class="form-label small">Contraseña SMTP</label>
+                        <div class="input-group input-group-sm">
+                          <input id="smtpPassword" type="password" class="form-control form-control-sm" placeholder="Dejar en blanco para mantener" />
+                          <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility('smtpPassword')"><i class="bi bi-eye"></i></button>
+                        </div>
+                        <div id="smtpPassHint" class="form-text small text-secondary"></div>
+                      </div>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-4 mb-3">
+                      <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="smtpUseTls" checked />
+                        <label class="form-check-label small" for="smtpUseTls">Usar TLS (STARTTLS - Puerto 587)</label>
+                      </div>
+                      <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="smtpUseSsl" />
+                        <label class="form-check-label small" for="smtpUseSsl">Usar SSL Directo (Puerto 465)</label>
+                      </div>
                     </div>
                   </div>
 
                   <button type="submit" id="btnSaveSmtp" class="btn btn-primary btn-sm fw-semibold">
-                    <i class="bi bi-check2-circle me-1"></i>Guardar Configuración SMTP
+                    <i class="bi bi-check2-circle me-1"></i>Guardar Configuración de Correo
                   </button>
                   <div id="smtpSaveMsg" class="mt-2"></div>
                 </form>
@@ -3236,11 +3315,80 @@
     // ------------------------------------------------------------------
     // Configuración SMTP Per-Tenant
     // ------------------------------------------------------------------
+    const EMAIL_MODE_OPTIONS = {
+      MICROSOFT_365: [
+        { value: "GRAPH_API", label: "Modalidad 1 (Recomendada): Microsoft Graph API" },
+        { value: "SMTP_OAUTH2", label: "Modalidad 2: SMTP OAuth 2.0 (smtp.office365.com)" },
+      ],
+      GOOGLE_WORKSPACE: [
+        { value: "GMAIL_API", label: "Modalidad 1 (Recomendada): Gmail API" },
+        { value: "SMTP_OAUTH2", label: "Modalidad 2: SMTP OAuth 2.0 (smtp.gmail.com)" },
+      ],
+      OTHER: [
+        { value: "CUSTOM_API", label: "Modalidad 1: API propia (Resend / SendGrid / Brevo / HTTPS)" },
+        { value: "SMTP_BASIC", label: "Modalidad 2: SMTP Clásico" },
+      ],
+    };
+
+    function onEmailProviderChange(preferredMode = null) {
+      const prov = document.getElementById("emailProviderSelect").value;
+      const modeSel = document.getElementById("emailModeSelect");
+      const opts = EMAIL_MODE_OPTIONS[prov] || EMAIL_MODE_OPTIONS.OTHER;
+      modeSel.innerHTML = opts.map(o => `<option value="${o.value}">${o.label}</option>`).join("");
+      if (preferredMode && opts.some(o => o.value === preferredMode)) {
+        modeSel.value = preferredMode;
+      }
+      if (prov === "MICROSOFT_365" && !document.getElementById("smtpHost").value) {
+        document.getElementById("smtpHost").value = "smtp.office365.com";
+        document.getElementById("smtpPort").value = 587;
+      } else if (prov === "GOOGLE_WORKSPACE" && !document.getElementById("smtpHost").value) {
+        document.getElementById("smtpHost").value = "smtp.gmail.com";
+        document.getElementById("smtpPort").value = 587;
+      }
+      renderEmailModeFields();
+    }
+
+    function toggleCustomApiUrl() {
+      const preset = document.getElementById("apiProviderPreset").value;
+      document.getElementById("customApiUrlWrap").classList.toggle("d-none", preset !== "CUSTOM");
+    }
+
+    function renderEmailModeFields() {
+      const prov = document.getElementById("emailProviderSelect").value;
+      const mode = document.getElementById("emailModeSelect").value;
+      const oauthSec = document.getElementById("emailOAuthSection");
+      const apiSec = document.getElementById("emailCustomApiSection");
+      const smtpSec = document.getElementById("emailSmtpBasicSection");
+      const pwdWrap = document.getElementById("smtpPasswordWrap");
+      const tenantWrap = document.getElementById("oauthTenantWrap");
+
+      const isOAuth = mode === "GRAPH_API" || mode === "GMAIL_API" || mode === "SMTP_OAUTH2";
+      const isApi = mode === "CUSTOM_API";
+      const showSmtp = mode === "SMTP_BASIC" || mode === "SMTP_OAUTH2";
+
+      oauthSec.classList.toggle("d-none", !isOAuth);
+      apiSec.classList.toggle("d-none", !isApi);
+      smtpSec.classList.toggle("d-none", !showSmtp);
+      if (pwdWrap) pwdWrap.classList.toggle("d-none", mode !== "SMTP_BASIC");
+      if (tenantWrap) tenantWrap.classList.toggle("d-none", prov !== "MICROSOFT_365");
+
+      const oauthTitle = document.getElementById("emailOAuthTitle");
+      if (oauthTitle) {
+        oauthTitle.innerHTML = prov === "MICROSOFT_365"
+          ? `<i class="bi bi-microsoft me-1"></i>Credenciales OAuth 2.0 — Microsoft Entra ID`
+          : `<i class="bi bi-google me-1"></i>Credenciales OAuth 2.0 — Google Cloud`;
+      }
+      toggleCustomApiUrl();
+    }
+
     async function loadEmailConfig() {
       if (!EP.getSession().token) return;
       try {
         const conf = await EP.api("/api/v1/registration/email-config");
         document.getElementById("smtpEnabled").checked = !!conf.smtp_enabled;
+        document.getElementById("emailProviderSelect").value = conf.email_provider || "OTHER";
+        onEmailProviderChange(conf.connection_mode || "SMTP_BASIC");
+
         document.getElementById("smtpHost").value = conf.smtp_host || "";
         document.getElementById("smtpPort").value = conf.smtp_port || 587;
         document.getElementById("smtpUser").value = conf.smtp_user || "";
@@ -3249,9 +3397,29 @@
         document.getElementById("smtpFromName").value = conf.smtp_from_name || "EventPass Tickets";
         document.getElementById("smtpUseTls").checked = !!conf.smtp_use_tls;
         document.getElementById("smtpUseSsl").checked = !!conf.smtp_use_ssl;
+
+        document.getElementById("oauthTenantId").value = conf.oauth_tenant_id || "";
+        document.getElementById("oauthClientId").value = conf.oauth_client_id || "";
+        document.getElementById("oauthClientSecret").value = "";
+        document.getElementById("oauthRefreshToken").value = "";
+
+        document.getElementById("apiProviderPreset").value = conf.api_provider_preset || "RESEND";
+        document.getElementById("apiEndpointUrl").value = conf.api_endpoint_url || "";
+        document.getElementById("apiKeyInput").value = "";
+        renderEmailModeFields();
+
         document.getElementById("smtpPassHint").textContent = conf.has_password
-          ? "🔐 Contraseña configurada y protegida en servidor (dejar en blanco para conservar)."
+          ? "🔐 Contraseña guardada y cifrada (dejar en blanco para conservar)."
           : "⚠️ Sin contraseña configurada.";
+        document.getElementById("oauthSecretHint").textContent = conf.has_client_secret
+          ? "🔐 Client Secret guardado y cifrado."
+          : "⚠️ Sin Client Secret configurado.";
+        document.getElementById("oauthRefreshHint").textContent = conf.has_refresh_token
+          ? "🔐 Refresh Token guardado y cifrado."
+          : "Opcional en M365 Graph (usa Client Credentials), requerido en Gmail.";
+        document.getElementById("apiKeyHint").textContent = conf.has_api_key
+          ? "🔐 API Key guardada y cifrada."
+          : "⚠️ Sin API Key configurada.";
       } catch (e) { EP.showMsg("smtpSaveMsg", "err", e.message); }
     }
 
@@ -3259,8 +3427,13 @@
       setBtnLoading("btnSaveSmtp", true);
       try {
         const pwd = document.getElementById("smtpPassword").value;
+        const csec = document.getElementById("oauthClientSecret").value;
+        const rtok = document.getElementById("oauthRefreshToken").value;
+        const akey = document.getElementById("apiKeyInput").value;
         const payload = {
           smtp_enabled: document.getElementById("smtpEnabled").checked,
+          email_provider: document.getElementById("emailProviderSelect").value,
+          connection_mode: document.getElementById("emailModeSelect").value,
           smtp_host: document.getElementById("smtpHost").value.trim(),
           smtp_port: Number(document.getElementById("smtpPort").value) || 587,
           smtp_user: document.getElementById("smtpUser").value.trim(),
@@ -3268,16 +3441,22 @@
           smtp_from_name: document.getElementById("smtpFromName").value.trim(),
           smtp_use_tls: document.getElementById("smtpUseTls").checked,
           smtp_use_ssl: document.getElementById("smtpUseSsl").checked,
+          oauth_tenant_id: document.getElementById("oauthTenantId").value.trim(),
+          oauth_client_id: document.getElementById("oauthClientId").value.trim(),
+          api_provider_preset: document.getElementById("apiProviderPreset").value,
+          api_endpoint_url: document.getElementById("apiEndpointUrl").value.trim(),
         };
-        if (pwd && pwd.trim().length > 0) {
-          payload.smtp_password = pwd.trim();
-        }
+        if (pwd && pwd.trim().length > 0) payload.smtp_password = pwd.trim();
+        if (csec && csec.trim().length > 0) payload.oauth_client_secret = csec.trim();
+        if (rtok && rtok.trim().length > 0) payload.oauth_refresh_token = rtok.trim();
+        if (akey && akey.trim().length > 0) payload.api_key = akey.trim();
+
         await EP.api("/api/v1/registration/email-config", {
           method: "PUT",
           body: JSON.stringify(payload),
         });
-        EP.showMsg("smtpSaveMsg", "ok", "Configuración SMTP guardada exitosamente.");
-        EP.toast("Configuración SMTP guardada.");
+        EP.showMsg("smtpSaveMsg", "ok", "Configuración de correo guardada exitosamente.");
+        EP.toast("Configuración de correo guardada.");
         await loadEmailConfig();
       } catch (e) {
         EP.showMsg("smtpSaveMsg", "err", e.message);

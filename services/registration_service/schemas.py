@@ -202,7 +202,9 @@ class CourtesyCodeResponse(BaseModel):
 
 class TenantEmailConfigRequest(StrictModel):
     smtp_enabled: bool = True
-    smtp_host: str = Field(min_length=2, max_length=255)
+    email_provider: str = Field(default="OTHER", max_length=32)
+    connection_mode: str = Field(default="SMTP_BASIC", max_length=32)
+    smtp_host: str = Field(default="", max_length=255)
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str = Field(default="", max_length=255)
     smtp_password: str | None = Field(default=None, max_length=255)
@@ -210,11 +212,20 @@ class TenantEmailConfigRequest(StrictModel):
     smtp_from_name: str = Field(default="EventPass Tickets", max_length=120)
     smtp_use_tls: bool = True
     smtp_use_ssl: bool = False
+    oauth_tenant_id: str = Field(default="", max_length=120)
+    oauth_client_id: str = Field(default="", max_length=255)
+    oauth_client_secret: str | None = Field(default=None, max_length=512)
+    oauth_refresh_token: str | None = Field(default=None, max_length=4000)
+    api_provider_preset: str = Field(default="RESEND", max_length=32)
+    api_endpoint_url: str = Field(default="", max_length=512)
+    api_key: str | None = Field(default=None, max_length=512)
 
 
 class TenantEmailConfigResponse(BaseModel):
     tenant_id: str
     smtp_enabled: bool
+    email_provider: str = "OTHER"
+    connection_mode: str = "SMTP_BASIC"
     smtp_host: str
     smtp_port: int
     smtp_user: str
@@ -223,6 +234,13 @@ class TenantEmailConfigResponse(BaseModel):
     smtp_use_tls: bool
     smtp_use_ssl: bool
     has_password: bool
+    oauth_tenant_id: str = ""
+    oauth_client_id: str = ""
+    has_client_secret: bool = False
+    has_refresh_token: bool = False
+    api_provider_preset: str = "RESEND"
+    api_endpoint_url: str = ""
+    has_api_key: bool = False
 
 
 class TestEmailRequest(StrictModel):

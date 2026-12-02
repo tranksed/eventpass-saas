@@ -317,13 +317,15 @@ class PaymentGatewayConfig(Base):
 
 
 class TenantEmailConfig(Base):
-    """Custom SMTP credentials & preferences per Tenant."""
+    """Custom multi-provider email credentials (Graph API, Gmail API, OAuth2 SMTP, Custom API, SMTP) per Tenant."""
 
     __tablename__ = "tenant_email_configs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True, index=True)
     smtp_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_provider: Mapped[str] = mapped_column(String(32), default="OTHER", nullable=False)  # MICROSOFT_365 | GOOGLE_WORKSPACE | OTHER
+    connection_mode: Mapped[str] = mapped_column(String(32), default="SMTP_BASIC", nullable=False)  # GRAPH_API | GMAIL_API | SMTP_OAUTH2 | CUSTOM_API | SMTP_BASIC
     smtp_host: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     smtp_port: Mapped[int] = mapped_column(Integer, default=587, nullable=False)
     smtp_user: Mapped[str] = mapped_column(String(255), default="", nullable=False)
@@ -332,6 +334,13 @@ class TenantEmailConfig(Base):
     smtp_from_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     smtp_use_tls: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     smtp_use_ssl: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    oauth_tenant_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    oauth_client_id: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    oauth_client_secret_encrypted: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    oauth_refresh_token_encrypted: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    api_provider_preset: Mapped[str] = mapped_column(String(32), default="RESEND", nullable=False)
+    api_endpoint_url: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    api_key_encrypted: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

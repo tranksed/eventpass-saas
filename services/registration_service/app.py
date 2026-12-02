@@ -190,6 +190,15 @@ async def _ensure_schema_columns(conn) -> None:
         ("courtesy_codes", "valid_day", "VARCHAR(40) NOT NULL DEFAULT ''"),
         ("promoters", "is_active", "BOOLEAN NOT NULL DEFAULT TRUE" if is_pg else "BOOLEAN NOT NULL DEFAULT 1"),
         ("physical_tickets", "security_code", "VARCHAR(32)"),
+        ("tenant_email_configs", "email_provider", "VARCHAR(32) NOT NULL DEFAULT 'OTHER'"),
+        ("tenant_email_configs", "connection_mode", "VARCHAR(32) NOT NULL DEFAULT 'SMTP_BASIC'"),
+        ("tenant_email_configs", "oauth_tenant_id", "VARCHAR(120) NOT NULL DEFAULT ''"),
+        ("tenant_email_configs", "oauth_client_id", "VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("tenant_email_configs", "oauth_client_secret_encrypted", "VARCHAR(512) NOT NULL DEFAULT ''"),
+        ("tenant_email_configs", "oauth_refresh_token_encrypted", "TEXT NOT NULL DEFAULT ''"),
+        ("tenant_email_configs", "api_provider_preset", "VARCHAR(32) NOT NULL DEFAULT 'RESEND'"),
+        ("tenant_email_configs", "api_endpoint_url", "VARCHAR(512) NOT NULL DEFAULT ''"),
+        ("tenant_email_configs", "api_key_encrypted", "VARCHAR(512) NOT NULL DEFAULT ''"),
     ]
     for table, col, col_def in alter_columns:
         try:
@@ -1105,24 +1114,37 @@ def create_registration_app(
             "qr_token": qr_token,
         }
 
+    def _decrypt_smtp_secret(enc: str) -> str:
+        if not enc:
+            return ""
+        try:
+            return pii_crypto.decrypt(enc, aad="smtp")
+        except Exception:
+            return ""
+
     async def _get_tenant_email_settings(db: AsyncSession, tenant_id: str):
         cfg_row = await db.scalar(select(TenantEmailConfig).where(TenantEmailConfig.tenant_id == tenant_id))
-        if cfg_row and cfg_row.smtp_enabled and cfg_row.smtp_host:
-            password = ""
-            if cfg_row.smtp_password_encrypted:
-                try:
-                    password = pii_crypto.decrypt(cfg_row.smtp_password_encrypted, aad="smtp")
-                except Exception:
-                    password = ""
+        if cfg_row and cfg_row.smtp_enabled and (
+            cfg_row.smtp_host or cfg_row.connection_mode in ("GRAPH_API", "GMAIL_API", "SMTP_OAUTH2", "CUSTOM_API")
+        ):
             return SimpleNamespace(
+                email_provider=cfg_row.email_provider or "OTHER",
+                connection_mode=cfg_row.connection_mode or "SMTP_BASIC",
                 smtp_host=cfg_row.smtp_host,
                 smtp_port=cfg_row.smtp_port,
                 smtp_user=cfg_row.smtp_user,
-                smtp_password=password,
+                smtp_password=_decrypt_smtp_secret(cfg_row.smtp_password_encrypted),
                 smtp_from_email=cfg_row.smtp_from_email,
                 smtp_from_name=cfg_row.smtp_from_name,
                 smtp_use_tls=cfg_row.smtp_use_tls,
                 smtp_use_ssl=cfg_row.smtp_use_ssl,
+                oauth_tenant_id=cfg_row.oauth_tenant_id or "",
+                oauth_client_id=cfg_row.oauth_client_id or "",
+                oauth_client_secret=_decrypt_smtp_secret(cfg_row.oauth_client_secret_encrypted),
+                oauth_refresh_token=_decrypt_smtp_secret(cfg_row.oauth_refresh_token_encrypted),
+                api_provider_preset=cfg_row.api_provider_preset or "RESEND",
+                api_endpoint_url=cfg_row.api_endpoint_url or "",
+                api_key=_decrypt_smtp_secret(cfg_row.api_key_encrypted),
                 data_dir=cfg.data_dir,
             )
         return cfg
@@ -2138,6 +2160,29 @@ def create_registration_app(
     # ------------------------------------------------------------------
     # SMTP / Custom Email Configuration Per Tenant
     # ------------------------------------------------------------------
+    def _email_row_to_response(row: TenantEmailConfig) -> TenantEmailConfigResponse:
+        return TenantEmailConfigResponse(
+            tenant_id=row.tenant_id,
+            smtp_enabled=row.smtp_enabled,
+            email_provider=row.email_provider or "OTHER",
+            connection_mode=row.connection_mode or "SMTP_BASIC",
+            smtp_host=row.smtp_host,
+            smtp_port=row.smtp_port,
+            smtp_user=row.smtp_user,
+            smtp_from_email=row.smtp_from_email,
+            smtp_from_name=row.smtp_from_name,
+            smtp_use_tls=row.smtp_use_tls,
+            smtp_use_ssl=row.smtp_use_ssl,
+            has_password=bool(row.smtp_password_encrypted),
+            oauth_tenant_id=row.oauth_tenant_id or "",
+            oauth_client_id=row.oauth_client_id or "",
+            has_client_secret=bool(row.oauth_client_secret_encrypted),
+            has_refresh_token=bool(row.oauth_refresh_token_encrypted),
+            api_provider_preset=row.api_provider_preset or "RESEND",
+            api_endpoint_url=row.api_endpoint_url or "",
+            has_api_key=bool(row.api_key_encrypted),
+        )
+
     @app.get("/api/v1/registration/email-config", response_model=TenantEmailConfigResponse)
     async def get_email_config(
         actor: CurrentActor = Depends(require_admin_or_superadmin),
@@ -2148,6 +2193,8 @@ def create_registration_app(
             return TenantEmailConfigResponse(
                 tenant_id=actor.tenant_id,
                 smtp_enabled=bool(cfg.smtp_host),
+                email_provider="OTHER",
+                connection_mode="SMTP_BASIC",
                 smtp_host=cfg.smtp_host or "",
                 smtp_port=cfg.smtp_port or 587,
                 smtp_user=cfg.smtp_user or "",
@@ -2157,18 +2204,7 @@ def create_registration_app(
                 smtp_use_ssl=cfg.smtp_use_ssl,
                 has_password=bool(cfg.smtp_password),
             )
-        return TenantEmailConfigResponse(
-            tenant_id=row.tenant_id,
-            smtp_enabled=row.smtp_enabled,
-            smtp_host=row.smtp_host,
-            smtp_port=row.smtp_port,
-            smtp_user=row.smtp_user,
-            smtp_from_email=row.smtp_from_email,
-            smtp_from_name=row.smtp_from_name,
-            smtp_use_tls=row.smtp_use_tls,
-            smtp_use_ssl=row.smtp_use_ssl,
-            has_password=bool(row.smtp_password_encrypted),
-        )
+        return _email_row_to_response(row)
 
     @app.put("/api/v1/registration/email-config", response_model=TenantEmailConfigResponse)
     async def update_email_config(
@@ -2182,6 +2218,8 @@ def create_registration_app(
             db.add(row)
 
         row.smtp_enabled = payload.smtp_enabled
+        row.email_provider = payload.email_provider.strip().upper() or "OTHER"
+        row.connection_mode = payload.connection_mode.strip().upper() or "SMTP_BASIC"
         row.smtp_host = payload.smtp_host.strip()
         row.smtp_port = payload.smtp_port
         row.smtp_user = payload.smtp_user.strip()
@@ -2189,21 +2227,22 @@ def create_registration_app(
         row.smtp_from_name = payload.smtp_from_name.strip()
         row.smtp_use_tls = payload.smtp_use_tls
         row.smtp_use_ssl = payload.smtp_use_ssl
+        row.oauth_tenant_id = payload.oauth_tenant_id.strip()
+        row.oauth_client_id = payload.oauth_client_id.strip()
+        row.api_provider_preset = payload.api_provider_preset.strip().upper() or "RESEND"
+        row.api_endpoint_url = payload.api_endpoint_url.strip()
+
         if payload.smtp_password is not None and payload.smtp_password != "":
             row.smtp_password_encrypted = pii_crypto.encrypt(payload.smtp_password, aad="smtp")
+        if payload.oauth_client_secret is not None and payload.oauth_client_secret != "":
+            row.oauth_client_secret_encrypted = pii_crypto.encrypt(payload.oauth_client_secret, aad="smtp")
+        if payload.oauth_refresh_token is not None and payload.oauth_refresh_token != "":
+            row.oauth_refresh_token_encrypted = pii_crypto.encrypt(payload.oauth_refresh_token, aad="smtp")
+        if payload.api_key is not None and payload.api_key != "":
+            row.api_key_encrypted = pii_crypto.encrypt(payload.api_key, aad="smtp")
+
         await db.commit()
-        return TenantEmailConfigResponse(
-            tenant_id=row.tenant_id,
-            smtp_enabled=row.smtp_enabled,
-            smtp_host=row.smtp_host,
-            smtp_port=row.smtp_port,
-            smtp_user=row.smtp_user,
-            smtp_from_email=row.smtp_from_email,
-            smtp_from_name=row.smtp_from_name,
-            smtp_use_tls=row.smtp_use_tls,
-            smtp_use_ssl=row.smtp_use_ssl,
-            has_password=bool(row.smtp_password_encrypted),
-        )
+        return _email_row_to_response(row)
 
     @app.post("/api/v1/registration/email-config/test")
     async def test_email_config(
