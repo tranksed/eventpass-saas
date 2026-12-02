@@ -65,7 +65,8 @@ class MercadoPagoGateway:
                 }
             )
 
-        payload = {
+        is_local = any(h in base_url.lower() for h in ("localhost", "127.0.0.1", "http://test", "registration-service"))
+        payload: dict[str, Any] = {
             "items": mp_items,
             "payer": {
                 "name": participant_name or "Asistente EventPass",
@@ -73,18 +74,20 @@ class MercadoPagoGateway:
             },
             "external_reference": order.id,
             "statement_descriptor": "EVENTPASS",
-            "notification_url": f"{base_url.rstrip('/')}/api/v1/registration/webhooks/mercadopago",
             "back_urls": {
                 "success": f"{base_url.rstrip('/')}/comprar?order_id={order.id}&status=PAID",
                 "failure": f"{base_url.rstrip('/')}/comprar?order_id={order.id}&status=FAILED",
                 "pending": f"{base_url.rstrip('/')}/comprar?order_id={order.id}&status=PENDING",
             },
-            "auto_return": "approved",
             "binary_mode": True,
         }
+        if not is_local:
+            payload["notification_url"] = f"{base_url.rstrip('/')}/api/v1/registration/webhooks/mercadopago"
+            payload["auto_return"] = "approved"
 
         # If live credentials exist, send to real Mercado Pago API
-        if token and not token.startswith("mock-") and not token.startswith("test-"):
+        is_mock_token = not token or token.startswith("mock-") or token.startswith("test-") or token == "TEST-TOKEN-XYZ"
+        if not is_mock_token:
             try:
                 async with httpx.AsyncClient(timeout=15.0) as client:
                     resp = await client.post(
@@ -95,21 +98,35 @@ class MercadoPagoGateway:
                         },
                         json=payload,
                     )
-                    if resp.status_code in (200, 201):
-                        data = resp.json()
-                        init_point = data.get("sandbox_init_point" if is_sandbox else "init_point")
-                        return {
-                            "ok": True,
-                            "preference_id": data.get("id"),
-                            "checkout_url": init_point,
-                            "init_point": init_point,
-                            "raw_response": data,
-                        }
-                    logger.warning("Mercado Pago preference error %s: %s", resp.status_code, resp.text)
             except Exception as e:
                 logger.error("Failed connecting to Mercado Pago API: %s", e)
+                from fastapi import HTTPException
+                raise HTTPException(status_code=502, detail=f"No se pudo conectar con Mercado Pago: {e}") from e
 
-        # Fallback / Simulated Sandbox Preference
+            if resp.status_code in (200, 201):
+                data = resp.json()
+                # APP_USR- tokens in Checkout Pro must use init_point; TEST- tokens use sandbox_init_point
+                if token.startswith("APP_USR-"):
+                    init_point = data.get("init_point") or data.get("sandbox_init_point")
+                elif token.startswith("TEST-"):
+                    init_point = data.get("sandbox_init_point") or data.get("init_point")
+                else:
+                    init_point = data.get("sandbox_init_point" if is_sandbox else "init_point") or data.get("init_point")
+                return {
+                    "ok": True,
+                    "preference_id": data.get("id"),
+                    "checkout_url": init_point,
+                    "init_point": init_point,
+                    "raw_response": data,
+                }
+            logger.warning("Mercado Pago preference error %s: %s", resp.status_code, resp.text)
+            from fastapi import HTTPException
+            raise HTTPException(
+                status_code=502,
+                detail=f"Mercado Pago rechazó la creación del pago ({resp.status_code}): {resp.text[:250]}",
+            )
+
+        # Fallback / Simulated Sandbox Preference (only when no live token is configured)
         mock_pref_id = f"MP-{order.id[:8].upper()}"
         mock_checkout = f"/checkout/mp-redirect?order_id={order.id}&pref_id={mock_pref_id}&sandbox={'1' if is_sandbox else '0'}"
         return {

@@ -126,6 +126,16 @@ def _as_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _resolve_public_base_url(request: Request) -> str:
+    """Resolve the public-facing scheme+host behind nginx reverse proxy."""
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if fwd_host and "registration-service" not in fwd_host:
+        proto = fwd_proto or request.url.scheme or "https"
+        return f"{proto}://{fwd_host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
 def _event_to_response(e: Event) -> EventResponse:
     return EventResponse(
         id=e.id,
@@ -963,7 +973,7 @@ def create_registration_app(
                 order_items_list.append(oi)
 
             # Generate Gateway Checkout Session
-            base_url = str(request.base_url).rstrip("/")
+            base_url = _resolve_public_base_url(request)
             gw_conf = await _get_gateway_config(db, event.tenant_id, event.id)
             checkout_url = f"/checkout/{order.id}"
 
@@ -1338,7 +1348,7 @@ def create_registration_app(
         assert participant is not None
         order_items = (await db.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
 
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _resolve_public_base_url(request)
         conf = await _get_gateway_config(db, event.tenant_id, event.id)
         full_name = pii_crypto.decrypt(participant.full_name_encrypted, aad=event.id)
         email = pii_crypto.decrypt(participant.email_encrypted, aad=event.id)
