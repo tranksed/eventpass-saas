@@ -2185,33 +2185,63 @@ def create_accreditation_app(
         return {"ok": True, "target_date": target_date, "reset_count": reset_count}
 
     async def _reset_event_sales_credentials(db: AsyncSession, event_id: str) -> dict[str, int]:
-        """Delete PARTICIPANT (sales/tickets/physical/guestlist/bulk) credentials and their check-in logs."""
-        part_cred_ids = list(
+        """Delete PARTICIPANT (sales/tickets/physical/guestlist/bulk) and REVOKED credentials and their check-in logs."""
+        target_cred_ids = list(
             await db.scalars(
                 select(Credential.id).where(
                     Credential.event_id == event_id,
-                    Credential.holder_type == "PARTICIPANT",
+                    (Credential.holder_type == "PARTICIPANT") | (Credential.status == "REVOKED"),
                 )
             )
         )
         deleted_logs = 0
         deleted_creds = 0
-        if part_cred_ids:
+        if target_cred_ids:
             log_res = await db.execute(
                 delete(CheckInLog).where(
                     CheckInLog.event_id == event_id,
-                    CheckInLog.credential_id.in_(part_cred_ids),
+                    CheckInLog.credential_id.in_(target_cred_ids),
                 )
             )
             deleted_logs = int(log_res.rowcount or 0)
             cred_res = await db.execute(
                 delete(Credential).where(
                     Credential.event_id == event_id,
-                    Credential.holder_type == "PARTICIPANT",
+                    Credential.id.in_(target_cred_ids),
                 )
             )
             deleted_creds = int(cred_res.rowcount or 0)
         return {"deleted_credentials": deleted_creds, "deleted_checkins": deleted_logs}
+
+    @app.delete("/api/v1/accreditation/credentials/{credential_id}")
+    async def delete_single_credential(
+        credential_id: str,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Permanently delete a single credential (e.g. revoked or test Staff/Provider/Ticket) and its scan logs."""
+        if actor.role not in (Role.ADMIN, Role.SUPERADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo un Administrador o SuperAdmin puede eliminar credenciales.",
+            )
+        q = select(Credential).where(Credential.id == credential_id)
+        if actor.role != Role.SUPERADMIN:
+            q = q.where(Credential.tenant_id == actor.tenant_id)
+        cred = await db.scalar(q.limit(1))
+        if cred is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credencial no encontrada.")
+
+        await db.execute(delete(CheckInLog).where(CheckInLog.credential_id == cred.id))
+        if cred.holder_type == "STAFF" and cred.holder_ref_id:
+            await db.execute(delete(StaffMember).where(StaffMember.id == cred.holder_ref_id))
+            if cred.company_id:
+                comp = await db.scalar(select(AccreditedCompany).where(AccreditedCompany.id == cred.company_id).limit(1))
+                if comp and comp.staff_used > 0:
+                    comp.staff_used -= 1
+        await db.execute(delete(Credential).where(Credential.id == cred.id))
+        await db.commit()
+        return {"ok": True, "deleted_credential_id": credential_id}
 
     @app.post("/internal/accreditation/events/{event_id}/reset-sales-credentials")
     async def reset_sales_credentials_internal(

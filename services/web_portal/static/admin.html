@@ -2291,6 +2291,9 @@
         const actionBtn = t.qr_token
           ? `<button class="btn btn-outline-info btn-sm py-0 px-2" onclick="showTicketQrModal('${t.qr_token}', '${t.short_code}', '${EP.escapeHtml(t.holder_name)}', '${EP.escapeHtml(t.item_name)}')" title="Ver Credencial QR y Código"><i class="bi bi-qr-code me-1"></i>Ver QR</button>`
           : `<button class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="EP.copyToClipboard('${t.short_code}', 'Código copiado')" title="Copiar Código Corto"><i class="bi bi-clipboard me-1"></i>Copiar</button>`;
+        const deleteBtn = t.credential_id
+          ? `<button class="btn btn-outline-danger btn-sm py-0 px-2 ms-1" onclick="deleteMonitorCredential('${t.credential_id}', '${EP.escapeHtml(t.holder_name)}')" title="Eliminar credencial / QR"><i class="bi bi-trash"></i></button>`
+          : "";
 
         return `
           <tr>
@@ -2308,10 +2311,21 @@
             <td><span class="badge ${issueBadge}">${EP.escapeHtml(t.issue_status)}</span></td>
             <td>${scanBadge}</td>
             <td class="small text-secondary">${EP.formatDateTime(t.created_at)}</td>
-            <td class="text-end text-nowrap">${actionBtn}</td>
+            <td class="text-end text-nowrap">${actionBtn}${deleteBtn}</td>
           </tr>
         `;
       }).join("");
+    }
+
+    async function deleteMonitorCredential(credentialId, holderName) {
+      if (!confirm(`¿Eliminar permanentemente la credencial/QR de "${holderName}"?`)) return;
+      try {
+        await EP.api(`/api/v1/accreditation/credentials/${credentialId}`, { method: "DELETE" });
+        EP.toast(`Credencial de ${holderName} eliminada.`);
+        await loadTicketsMonitor();
+      } catch (e) {
+        EP.showMsg("globalAlert", "err", e.message);
+      }
     }
 
     async function showTicketQrModal(qrToken, shortCode, holderName, itemName) {
