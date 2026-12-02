@@ -860,6 +860,22 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                     assert dni_checkin.json()["outcome"] == "GRANTED"
                     assert dni_checkin.json()["valid_day_scope"] == "Sábado"
 
+                # 8. Reset event sales & generated participant QRs while preserving event & catalog item
+                reset_res = await client.post(
+                    f"/api/v1/registration/events/{event_id}/reset-sales",
+                    headers=headers,
+                )
+                assert reset_res.status_code == 200, reset_res.text
+                reset_data = reset_res.json()
+                assert reset_data["ok"] is True
+                assert reset_data["deleted_physical_tickets"] >= 3
+                assert reset_data["deleted_credentials"] >= 3
+
+                items_after_reset = await client.get(f"/api/v1/registration/events/{event_id}/items")
+                assert items_after_reset.status_code == 200
+                assert len(items_after_reset.json()) == 1
+                assert items_after_reset.json()[0]["stock_sold"] == 0
+
 
 @pytest.mark.asyncio
 async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, keys_dir: Path, monkeypatch):

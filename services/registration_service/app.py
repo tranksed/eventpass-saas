@@ -3148,6 +3148,86 @@ def create_registration_app(
             "delivery": delivery_res,
         }
 
+    @app.post("/api/v1/registration/events/{event_id}/reset-sales")
+    async def reset_event_sales_and_qrs(
+        event_id: str,
+        actor: CurrentActor = Depends(require_admin),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Reset all sales, orders, physical batches, guest list, bulk jobs, stock counters, and participant QRs for an event."""
+        event = await _resolve_event(event_id, actor, db)
+
+        pt_res = await db.execute(delete(PhysicalTicket).where(PhysicalTicket.event_id == event.id))
+        pb_res = await db.execute(delete(PhysicalTicketBatch).where(PhysicalTicketBatch.event_id == event.id))
+
+        order_ids_sq = select(Order.id).where(Order.event_id == event.id)
+        await db.execute(delete(OrderItem).where(OrderItem.order_id.in_(order_ids_sq)))
+        ord_res = await db.execute(delete(Order).where(Order.event_id == event.id))
+        await db.execute(delete(Participant).where(Participant.event_id == event.id))
+        gl_res = await db.execute(delete(GuestListEntry).where(GuestListEntry.event_id == event.id))
+        await db.execute(delete(BulkDispatchJob).where(BulkDispatchJob.event_id == event.id))
+
+        code_res = await db.execute(
+            update(CourtesyCode)
+            .where(CourtesyCode.event_id == event.id, CourtesyCode.status == "REDEEMED")
+            .values(
+                status="AVAILABLE",
+                redeemed_by_dni_idx=None,
+                order_id=None,
+                credential_id=None,
+                redeemed_at=None,
+            )
+        )
+        await db.execute(
+            update(CatalogItem)
+            .where(CatalogItem.event_id == event.id)
+            .values(stock_sold=0, stock_reserved=0)
+        )
+        await db.commit()
+
+        accred_stats = {"deleted_credentials": 0, "deleted_checkins": 0}
+        headers = {"X-Internal-Service-Token": cfg.internal_service_token}
+        try:
+            if accreditation_client_factory is not None:
+                async with accreditation_client_factory() as client:
+                    resp = await client.post(
+                        f"/internal/accreditation/events/{event.id}/reset-sales-credentials",
+                        headers=headers,
+                    )
+            else:
+                async with httpx.AsyncClient(base_url=cfg.accreditation_service_url, timeout=10.0) as client:
+                    resp = await client.post(
+                        f"/internal/accreditation/events/{event.id}/reset-sales-credentials",
+                        headers=headers,
+                    )
+            if resp.status_code == 200:
+                accred_stats = resp.json()
+        except Exception:
+            pass
+
+        summary = {
+            "ok": True,
+            "event_id": event.id,
+            "deleted_orders": int(ord_res.rowcount or 0),
+            "deleted_physical_batches": int(pb_res.rowcount or 0),
+            "deleted_physical_tickets": int(pt_res.rowcount or 0),
+            "deleted_guestlist": int(gl_res.rowcount or 0),
+            "reset_courtesy_codes": int(code_res.rowcount or 0),
+            "deleted_credentials": int(accred_stats.get("deleted_credentials", 0)),
+            "deleted_checkins": int(accred_stats.get("deleted_checkins", 0)),
+        }
+        await audit.record(
+            tenant_id=event.tenant_id,
+            service=cfg.service_name,
+            action="EVENT_SALES_AND_QRS_RESET",
+            actor_id=actor.user_id,
+            actor_role=actor.role.value,
+            resource_type="event",
+            resource_id=event.id,
+            metadata=summary,
+        )
+        return summary
+
     @app.delete("/api/v1/registration/events/{event_id}")
     async def delete_tenant_event(
         event_id: str,

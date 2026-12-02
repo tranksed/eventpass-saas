@@ -479,9 +479,14 @@
             </div>
           </div>
           <div class="ep-card p-3">
-            <div class="d-flex justify-content-between align-items-center mb-2">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
               <h6 class="fw-semibold mb-0">Compras / Órdenes Registradas (Evento Activo)</h6>
-              <button class="btn btn-outline-light btn-sm" type="button" onclick="loadOrdersList()">Actualizar</button>
+              <div class="d-flex gap-2">
+                <button class="btn btn-outline-danger btn-sm" type="button" onclick="resetEventSalesAndQrs()">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Resetear Ventas y QRs
+                </button>
+                <button class="btn btn-outline-light btn-sm" type="button" onclick="loadOrdersList()">Actualizar</button>
+              </div>
             </div>
             <div class="table-responsive">
               <table class="table table-dark table-sm align-middle mb-0">
@@ -499,7 +504,10 @@
               <h2 class="h4 fw-bold mb-0"><i class="bi bi-qr-code text-warning me-2"></i>Control y Monitor de Tickets</h2>
               <small class="text-secondary">Monitoreo centralizado de todas las entradas emitidas, taquilla física, cortesías, staff e ingresos a puerta.</small>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex flex-wrap gap-2">
+              <button class="btn btn-outline-danger btn-sm" onclick="resetEventSalesAndQrs()">
+                <i class="bi bi-arrow-counterclockwise me-1"></i>Resetear Ventas y QRs
+              </button>
               <a href="/validar" target="_blank" class="btn btn-outline-info btn-sm">
                 <i class="bi bi-box-arrow-up-right me-1"></i>Abrir Validador Puerta
               </a>
@@ -3664,6 +3672,29 @@
         await loadProvidersList();
       } catch (e) {
         EP.showMsg("provSyncMsg", "err", e.message);
+      }
+    }
+
+    async function resetEventSalesAndQrs() {
+      const eid = currentEventId();
+      if (!eid) return EP.showMsg("globalAlert", "err", "Selecciona un evento primero.");
+      const ok = confirm(
+        "⚠️ ATENCIÓN: Esta acción eliminará TODAS las ventas, órdenes, tickets físicos/térmicos, Guest List, envíos masivos y QRs de entradas generados para el evento activo, restaurando el stock disponible a 0 vendidos.\n\n(Se conservarán el evento, los ítems/precios, promotores, staff acreditado y proveedores de Google Sheets).\n\n¿Deseas continuar?"
+      );
+      if (!ok) return;
+      const typed = prompt("Para confirmar el reseteo definitivo de ventas y QRs de este evento, escribe RESET en mayúsculas:");
+      if ((typed || "").trim().toUpperCase() !== "RESET") {
+        return EP.toast("Reseteo cancelado.");
+      }
+      try {
+        const res = await EP.api(`/api/v1/registration/events/${eid}/reset-sales`, { method: "POST" });
+        EP.toast(
+          `Reseteo completado: ${res.deleted_orders} órdenes, ${res.deleted_physical_tickets} tickets físicos, ${res.deleted_credentials} QRs eliminados. Stock restaurado.`
+        );
+        await refreshActiveTab();
+        await loadDashboardMetrics();
+      } catch (e) {
+        EP.showMsg("globalAlert", "err", e.message);
       }
     }
 

@@ -2184,6 +2184,60 @@ def create_accreditation_app(
         )
         return {"ok": True, "target_date": target_date, "reset_count": reset_count}
 
+    async def _reset_event_sales_credentials(db: AsyncSession, event_id: str) -> dict[str, int]:
+        """Delete PARTICIPANT (sales/tickets/physical/guestlist/bulk) credentials and their check-in logs."""
+        part_cred_ids = list(
+            await db.scalars(
+                select(Credential.id).where(
+                    Credential.event_id == event_id,
+                    Credential.holder_type == "PARTICIPANT",
+                )
+            )
+        )
+        deleted_logs = 0
+        deleted_creds = 0
+        if part_cred_ids:
+            log_res = await db.execute(
+                delete(CheckInLog).where(
+                    CheckInLog.event_id == event_id,
+                    CheckInLog.credential_id.in_(part_cred_ids),
+                )
+            )
+            deleted_logs = int(log_res.rowcount or 0)
+            cred_res = await db.execute(
+                delete(Credential).where(
+                    Credential.event_id == event_id,
+                    Credential.holder_type == "PARTICIPANT",
+                )
+            )
+            deleted_creds = int(cred_res.rowcount or 0)
+        return {"deleted_credentials": deleted_creds, "deleted_checkins": deleted_logs}
+
+    @app.post("/internal/accreditation/events/{event_id}/reset-sales-credentials")
+    async def reset_sales_credentials_internal(
+        event_id: str,
+        _: None = Depends(require_internal),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        stats = await _reset_event_sales_credentials(db, event_id)
+        await db.commit()
+        return {"ok": True, "event_id": event_id, **stats}
+
+    @app.post("/api/v1/accreditation/events/{event_id}/reset-sales-credentials")
+    async def reset_sales_credentials_public(
+        event_id: str,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        if actor.role not in (Role.ADMIN, Role.SUPERADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo un Administrador o SuperAdmin puede resetear las ventas y QRs.",
+            )
+        stats = await _reset_event_sales_credentials(db, event_id)
+        await db.commit()
+        return {"ok": True, "event_id": event_id, **stats}
+
     @app.delete("/api/v1/accreditation/events/{event_id}")
     async def delete_tenant_event_accreditation(
         event_id: str,
