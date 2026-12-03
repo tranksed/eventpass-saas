@@ -72,7 +72,7 @@ from shared_kernel.crypto import (
     verify_qr_credential,
 )
 from shared_kernel.database import Base, create_service_db, get_db_session, init_db_schema
-from shared_kernel.email_service import dispatch_tenant_email_internal
+from shared_kernel.email_service import dispatch_tenant_email_internal, render_staff_credential_email_html
 from shared_kernel.security import (
     CurrentActor,
     Role,
@@ -851,6 +851,26 @@ def create_accreditation_app(
             staff.credential_id = cred.id
             await db.commit()
             await db.refresh(company)
+
+        if payload.email and payload.email.strip():
+            staff_html = render_staff_credential_email_html(
+                event_name=f"Acreditación Oficial — {company.company_name}",
+                company_name=company.company_name,
+                staff_name=payload.full_name,
+                role_title=f"{payload.role_title} (Código Manual: {short_code})",
+                dni_last4=dni_last4,
+            )
+            asyncio.create_task(
+                dispatch_tenant_email_internal(
+                    cfg.registration_service_url,
+                    cfg.internal_service_token,
+                    company.tenant_id,
+                    payload.email.strip(),
+                    f"🪪 Tu Credencial Staff QR — {company.company_name} ({short_code})",
+                    staff_html,
+                    qr_token=cred.qr_token,
+                )
+            )
 
         return StaffCredentialResponse(
             staff_id=staff.id,

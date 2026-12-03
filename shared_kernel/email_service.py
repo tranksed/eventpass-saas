@@ -115,6 +115,8 @@ def render_ticket_email_html(
     starts_at_str: str = "",
     brand_color: str = "#8b5cf6",
     portal_url: str = "",
+    short_code: str = "",
+    valid_day_scope: str = "",
 ) -> str:
     """Generate modern, responsive HTML email for ticket confirmation."""
     return f"""<!DOCTYPE html>
@@ -158,6 +160,7 @@ def render_ticket_email_html(
                   <td style="padding: 6px 12px; font-size: 13px; color: #94a3b8;">Entradas / Ítems:</td>
                   <td style="padding: 6px 12px; font-size: 14px; color: #38bdf8; font-weight: 600;">{items_summary}</td>
                 </tr>
+                {f'<tr><td style="padding: 6px 12px; font-size: 13px; color: #94a3b8;">Día Autorizado:</td><td style="padding: 6px 12px; font-size: 14px; color: #fbbf24; font-weight: 700;">{valid_day_scope}</td></tr>' if valid_day_scope else ''}
                 <tr>
                   <td style="padding: 6px 12px; font-size: 13px; color: #94a3b8;">Total Pagado:</td>
                   <td style="padding: 6px 12px; font-size: 14px; color: #4ade80; font-weight: 700;">S/ {total_soles}</td>
@@ -176,7 +179,8 @@ def render_ticket_email_html(
                     <div style="background-color: #ffffff; padding: 12px; border-radius: 12px; display: inline-block; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
                       <img src="cid:ticket_qr" alt="Código QR de Acceso" width="220" height="220" style="display: block; border-radius: 8px;" />
                     </div>
-                    <p style="margin: 16px 0 0 0; font-size: 12px; color: #94a3b8;">Presenta este código en tu teléfono o impreso directamente en los puntos de control del evento.</p>
+                    {f'<div style="margin-top: 14px;"><span style="display: inline-block; background-color: #0f172a; border: 1px solid #38bdf8; color: #38bdf8; font-family: monospace; font-size: 15px; font-weight: 700; padding: 6px 14px; border-radius: 8px; letter-spacing: 1px;">CÓDIGO MANUAL: {short_code}</span></div>' if short_code else ''}
+                    <p style="margin: 16px 0 0 0; font-size: 12px; color: #94a3b8;">Presenta este QR, tu DNI físico o el código manual en los puntos de control del evento.</p>
                   </td>
                 </tr>
               </table>

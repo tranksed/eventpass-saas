@@ -52,9 +52,13 @@
               <label class="form-label small">Nombre completo</label>
               <input id="staffName" class="form-control" placeholder="Nombres y apellidos" />
             </div>
-            <div class="col-12">
+            <div class="col-md-6">
               <label class="form-label small">Cargo / Área Operativa</label>
               <input id="staffRoleTitle" class="form-control" placeholder="Ej. Producción / Técnico de Stand / Seguridad" />
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Correo electrónico <span class="text-secondary">(opc. para enviar QR)</span></label>
+              <input id="staffEmail" type="email" class="form-control" placeholder="colaborador@empresa.pe" />
             </div>
           </div>
 
@@ -136,6 +140,7 @@
             dni: document.getElementById("staffDni").value,
             full_name: document.getElementById("staffName").value,
             role_title: document.getElementById("staffRoleTitle").value,
+            email: (document.getElementById("staffEmail")?.value || "").trim() || null,
           }),
         });
         localStorage.setItem("ep_last_qr", res.qr_token);

@@ -39,6 +39,7 @@ class RegisterStaffByInviteRequest(StrictModel):
     dni: str = Field(min_length=6, max_length=20)
     full_name: str = Field(min_length=2, max_length=150)
     role_title: str = Field(min_length=2, max_length=100)
+    email: str | None = Field(default=None, max_length=255)
 
 
 class StaffCredentialResponse(BaseModel):

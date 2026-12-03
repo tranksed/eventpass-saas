@@ -511,6 +511,29 @@ def create_registration_app(
             order.qr_token = qr_token
             await db.commit()
 
+            if email and email.strip():
+                try:
+                    starts_str = event.starts_at.strftime("%d/%m/%Y %H:%M") if event.starts_at else ""
+                    qr_bytes = generate_qr_with_logo(qr_token, brand_color=event.brand_color or "#8b5cf6")
+                    html_content = render_ticket_email_html(
+                        event_name=event.name,
+                        buyer_name=full_name,
+                        dni_last4=dni_last4,
+                        order_id=order.id,
+                        items_summary=f"1x {catalog_item.name} ({catalog_item.code})",
+                        total_soles="0.00",
+                        venue=event.venue,
+                        venue_address=event.venue_address,
+                        starts_at_str=starts_str,
+                        brand_color=event.brand_color or "#8b5cf6",
+                        valid_day_scope=valid_day_scope or "",
+                    )
+                    subj = f"🎟️ Tu Pase Digital QR — {event.name} [{catalog_item.name}]"
+                    mail_cfg = await _get_tenant_email_settings(db, event.tenant_id)
+                    asyncio.create_task(send_email_async(mail_cfg, email.strip(), subj, html_content, qr_bytes))
+                except Exception as exc:
+                    logger.warning("Could not auto-dispatch complimentary QR email to %s: %s", email, exc)
+
             return order, cred_id, qr_token
 
     @app.get("/health")
@@ -1119,6 +1142,7 @@ def create_registration_app(
                 venue_address=event.venue_address,
                 starts_at_str=starts_str,
                 brand_color=event.brand_color or "#8b5cf6",
+                valid_day_scope=getattr(order, "valid_day_scope", None) or "",
             )
             subj = f"🎟️ Tus Entradas — {event.name} [Orden {order.id[:8]}]"
             mail_cfg = await _get_tenant_email_settings(db, event.tenant_id)
