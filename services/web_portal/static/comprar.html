@@ -7,197 +7,294 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
   <link rel="stylesheet" href="/static/shared.css?v=3" />
+  <style>
+    .ep-event-hero {
+      position: relative;
+      border-radius: 18px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #161c2d 0%, #0f172a 100%);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .ep-event-hero-banner {
+      height: 190px;
+      width: 100%;
+      object-fit: cover;
+      filter: brightness(0.65);
+    }
+    .ep-step-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+      color: #94a3b8;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .ep-step-pill.active {
+      background: rgba(124, 58, 237, 0.25);
+      color: #fff;
+      border-color: rgba(124, 58, 237, 0.65);
+    }
+    .ep-step-pill.done {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .ep-ticket-row {
+      border-left: 4px solid var(--ep-primary) !important;
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .ep-ticket-row.selected {
+      border-left-color: #10b981 !important;
+      background: rgba(16, 185, 129, 0.08) !important;
+    }
+    .ep-sticky-summary {
+      position: sticky;
+      top: 76px;
+    }
+    .ep-mobile-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 1025;
+      background: rgba(16, 21, 34, 0.96);
+      backdrop-filter: blur(12px);
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 10px 14px;
+    }
+    @media (max-width: 991.98px) {
+      body { padding-bottom: 74px; }
+      .ep-event-hero-banner { height: 145px; }
+    }
+  </style>
 </head>
 <body>
   <div id="epNavbarHost"></div>
 
-  <main class="container py-4">
-    <!-- Top Event & Mode Bar -->
-    <div class="ep-card p-3 mb-4">
-      <div class="row g-3 align-items-end">
-        <div class="col-md-6">
-          <label class="form-label small text-secondary mb-1">Evento seleccionado</label>
-          <select id="buyerEventSelect" class="form-select" onchange="loadCatalog()"></select>
-        </div>
-        <div class="col-md-6 d-flex flex-wrap justify-content-md-end gap-2">
-          <ul class="nav nav-pills gap-1" id="modeTabs">
-            <li class="nav-item">
-              <button class="nav-link active btn-sm" id="pill-buy" onclick="switchMode('buy', this)">
-                <i class="bi bi-ticket-perforated me-1"></i>Comprar
-              </button>
-            </li>
-            <li class="nav-item">
-              <button class="nav-link btn-sm" id="pill-code" onclick="switchMode('code', this)">
-                <i class="bi bi-tag me-1"></i>Canjear Código
-              </button>
-            </li>
-            <li class="nav-item">
-              <button class="nav-link btn-sm" id="pill-guest" onclick="switchMode('guest', this)">
-                <i class="bi bi-person-plus me-1"></i>Guest List
-              </button>
-            </li>
-          </ul>
-          <button class="btn btn-outline-light btn-sm" onclick="loadEvents()" title="Actualizar eventos">
-            <i class="bi bi-arrow-clockwise"></i>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <div class="row g-4">
-      <!-- Left Event Info Column -->
-      <div class="col-lg-3">
-        <div class="ep-card p-3 h-100" id="heroCard">
-          <!-- Banner -->
-          <div id="heroBannerBox" class="rounded-3 mb-3 overflow-hidden d-none" style="height: 120px; background: #111;">
-            <img id="heroBannerImg" src="" alt="Banner" class="w-100 h-100" style="object-fit: cover;" onerror="this.parentElement.classList.add('d-none')" />
-          </div>
-
-          <div class="d-flex align-items-center justify-content-between mb-2">
-            <span class="badge text-bg-success">EVENTO ACTIVO</span>
-            <img id="heroLogoImg" src="" alt="Logo" class="rounded-circle border border-info bg-white p-1 d-none" style="width: 38px; height: 38px; object-fit: contain;" />
-          </div>
-
-          <h2 class="h5 fw-bold text-white mb-3" id="heroEventTitle">Selecciona un evento</h2>
-
-          <div class="d-flex align-items-start gap-2 mb-2 small">
-            <i class="bi bi-geo-alt text-info mt-1"></i>
-            <div>
-              <div class="text-secondary">Sede / Lugar</div>
-              <div class="fw-semibold" id="heroEventVenue">—</div>
-            </div>
-          </div>
-
-          <div id="heroEventAddressBox" class="d-none align-items-start gap-2 mb-2 small">
-            <i class="bi bi-pin-map text-warning mt-1"></i>
-            <div>
-              <div class="text-secondary">Dirección</div>
-              <div class="text-white-50" id="heroEventAddress">—</div>
-            </div>
-          </div>
-
-          <div id="heroMapBox" class="mb-3 d-none">
-            <a id="heroMapLink" href="#" target="_blank" rel="noopener noreferrer" class="badge text-bg-dark border border-secondary text-info text-decoration-none py-1 px-2 w-100 text-center">
-              <i class="bi bi-geo-alt-fill me-1 text-danger"></i>Abrir en Google Maps
-            </a>
-          </div>
-
-          <div class="d-flex align-items-start gap-2 mb-3 small">
-            <i class="bi bi-calendar3 text-primary mt-1"></i>
-            <div>
-              <div class="text-secondary">Fecha (America/Lima)</div>
-              <div class="fw-semibold" id="heroEventDate">—</div>
-            </div>
-          </div>
-
-          <div class="d-flex align-items-start gap-2 mb-3 small">
-            <i class="bi bi-shield-lock text-warning mt-1"></i>
-            <div>
-              <div class="text-secondary">Control por DNI</div>
-              <div class="fw-semibold" id="heroEventLimit">Enlazado al documento</div>
-            </div>
-          </div>
-
-          <div class="d-flex align-items-start gap-2 small">
-            <i class="bi bi-qr-code text-success mt-1"></i>
-            <div>
-              <div class="text-secondary">Credencial Digital</div>
-              <div class="fw-semibold">Firma Ed25519 verificable</div>
-            </div>
-          </div>
-        </div>
+  <main class="container py-3 py-md-4">
+    <!-- Joinnus / Teleticket Style Event Hero + Mode Switcher -->
+    <section class="ep-event-hero mb-4 shadow-lg" id="heroCard">
+      <div id="heroBannerBox" class="position-relative d-none" style="background:#090c14;">
+        <img id="heroBannerImg" src="" alt="Banner" class="ep-event-hero-banner" onerror="this.parentElement.classList.add('d-none')" />
+        <div class="position-absolute bottom-0 start-0 end-0" style="height:70px;background:linear-gradient(transparent,#161c2d);"></div>
       </div>
 
-      <!-- Mode 1: Buy Tickets -->
-      <div class="col-lg-9" id="mode-buy">
-        <div class="row g-4">
+      <div class="p-3 p-md-4">
+        <div class="row g-3 align-items-center">
           <div class="col-lg-7">
-            <div class="ep-card p-3 mb-4">
-              <div class="d-flex justify-content-between align-items-center mb-3">
-                <h3 class="h6 fw-bold mb-0">1. Selecciona Entradas e Interacciones</h3>
-                <span class="badge text-bg-primary">Catálogo</span>
-              </div>
-              <div id="catalogContainer" class="d-grid gap-2">
-                <div class="text-secondary small">Cargando entradas...</div>
+            <div class="d-flex align-items-center gap-3 mb-2">
+              <img id="heroLogoImg" src="" alt="Logo" class="rounded-circle border border-info bg-white p-1 d-none flex-shrink-0" style="width: 52px; height: 52px; object-fit: contain;" />
+              <div>
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                  <span class="badge text-bg-success"><i class="bi bi-broadcast me-1"></i>VENTA ACTIVA</span>
+                  <span class="badge text-bg-dark border border-secondary text-info"><i class="bi bi-qr-code me-1"></i>Entrega Inmediata QR</span>
+                </div>
+                <h1 class="h3 fw-bold text-white mb-0" id="heroEventTitle">Selecciona un evento</h1>
               </div>
             </div>
 
-            <div class="ep-card p-3">
-              <div class="d-flex justify-content-between align-items-center mb-2">
-                <h3 class="h6 fw-bold mb-0">2. Datos del Asistente</h3>
-                <span class="badge text-bg-info">DNI Cifrado AES-256</span>
+            <div class="d-flex flex-wrap gap-3 mt-3 small text-light">
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-calendar3 text-primary"></i>
+                <span id="heroEventDate">—</span>
               </div>
-              <p class="small text-secondary mb-3">El documento valida el límite máximo permitido por persona para este evento.</p>
-              <div class="row g-2">
-                <div class="col-md-4">
-                  <label class="form-label small">DNI / CE</label>
-                  <input id="buyerDni" class="form-control" placeholder="8 dígitos" />
-                </div>
-                <div class="col-md-8">
-                  <label class="form-label small">Nombre completo</label>
-                  <input id="buyerName" class="form-control" placeholder="Nombres y apellidos" />
-                </div>
-                <div class="col-12">
-                  <label class="form-label small">Correo electrónico</label>
-                  <input id="buyerEmail" type="email" class="form-control" placeholder="correo@dominio.pe" />
-                </div>
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-geo-alt-fill text-info"></i>
+                <span id="heroEventVenue">—</span>
+                <span id="heroEventAddressBox" class="d-none text-secondary">· <span id="heroEventAddress"></span></span>
+              </div>
+              <div id="heroMapBox" class="d-none">
+                <a id="heroMapLink" href="#" target="_blank" rel="noopener noreferrer" class="text-info text-decoration-none fw-semibold">
+                  <i class="bi bi-map me-1"></i>Ver Mapa
+                </a>
+              </div>
+              <div class="d-flex align-items-center gap-2 text-warning">
+                <i class="bi bi-shield-lock"></i>
+                <span id="heroEventLimit">Control por DNI</span>
               </div>
             </div>
           </div>
 
           <div class="col-lg-5">
-            <div class="ep-card ep-card-accent p-3 mb-3">
-              <div class="d-flex justify-content-between align-items-center mb-2">
-                <h3 class="h6 fw-bold mb-0">Resumen de Compra</h3>
-                <span class="badge text-bg-dark border border-secondary mono" id="reserveTimer">10:00</span>
+            <div class="p-2 p-md-3 rounded-3 bg-dark bg-opacity-75 border border-secondary border-opacity-25">
+              <div class="d-flex gap-2 align-items-center mb-2">
+                <select id="buyerEventSelect" class="form-select form-select-sm" onchange="loadCatalog()"></select>
+                <button class="btn btn-outline-light btn-sm flex-shrink-0" onclick="loadEvents()" title="Actualizar eventos">
+                  <i class="bi bi-arrow-clockwise"></i>
+                </button>
               </div>
-              <div id="summaryItems" class="small text-secondary py-2 border-top border-bottom border-secondary-subtle my-2">
-                Selecciona al menos 1 entrada.
-              </div>
-              <div class="d-flex justify-content-between align-items-center pt-1">
-                <span class="text-secondary small">Total a pagar</span>
-                <span class="fs-4 fw-bold text-white" id="summaryTotal">S/ 0.00</span>
-              </div>
-            </div>
-
-            <div class="ep-card p-3">
-              <div class="d-flex justify-content-between align-items-center mb-2">
-                <h3 class="h6 fw-bold mb-0">Método de Pago</h3>
-                <span class="badge text-bg-success bg-opacity-25 text-success">Perú 🇵🇪</span>
-              </div>
-              <div class="row g-2 mb-3" id="payOptionsGrid">
-                <div class="col-6" id="opt-mercadopago">
-                  <div class="ep-pay-option active" data-pm="MERCADOPAGO" onclick="selectPayMethod(this)">
-                    <i class="bi bi-credit-card me-1 text-primary"></i>Mercado Pago
-                  </div>
-                </div>
-                <div class="col-6" id="opt-izipay">
-                  <div class="ep-pay-option" data-pm="IZIPAY" onclick="selectPayMethod(this)">
-                    <i class="bi bi-shield-lock me-1 text-danger"></i>Izipay Online
-                  </div>
-                </div>
-                <div class="col-6" id="opt-yape">
-                  <div class="ep-pay-option" data-pm="YAPE" onclick="selectPayMethod(this)">
-                    <i class="bi bi-phone-fill me-1" style="color:#a855f7;"></i>Yape Directo
-                  </div>
-                </div>
-                <div class="col-6" id="opt-demo">
-                  <div class="ep-pay-option" data-pm="DEMO" onclick="selectPayMethod(this)">
-                    <i class="bi bi-lightning-charge-fill me-1 text-warning"></i>Modo Demo
-                  </div>
-                </div>
-              </div>
-              <button class="btn btn-primary w-100 fw-semibold" id="confirmBtn" onclick="confirmAndPay()">
-                <i class="bi bi-lock-fill me-1"></i>Confirmar y Pagar
-              </button>
-              <div id="buyerMsg" class="mt-2"></div>
+              <ul class="nav nav-pills nav-fill gap-1" id="modeTabs">
+                <li class="nav-item">
+                  <button class="nav-link active btn-sm py-1" id="pill-buy" onclick="switchMode('buy', this)">
+                    <i class="bi bi-ticket-perforated me-1"></i>Entradas
+                  </button>
+                </li>
+                <li class="nav-item">
+                  <button class="nav-link btn-sm py-1" id="pill-code" onclick="switchMode('code', this)">
+                    <i class="bi bi-tag me-1"></i>Código RR.PP.
+                  </button>
+                </li>
+                <li class="nav-item">
+                  <button class="nav-link btn-sm py-1" id="pill-guest" onclick="switchMode('guest', this)">
+                    <i class="bi bi-person-plus me-1"></i>Guest List
+                  </button>
+                </li>
+              </ul>
             </div>
           </div>
         </div>
       </div>
+    </section>
 
-      <!-- Mode 2: Redeem Code -->
-      <div class="col-lg-9 d-none" id="mode-code">
+    <!-- Mode 1: Buy Tickets (2-Step Joinnus / Teleticket Wizard) -->
+    <div id="mode-buy">
+      <!-- Step Indicator -->
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <div class="ep-step-pill active" id="stepPill1" onclick="goToBuyStep(1)" style="cursor:pointer;">
+          <span class="badge rounded-pill text-bg-primary">1</span> Selecciona tus Entradas
+        </div>
+        <i class="bi bi-chevron-right text-secondary small"></i>
+        <div class="ep-step-pill" id="stepPill2">
+          <span class="badge rounded-pill text-bg-secondary" id="stepBadge2">2</span> Registro de Asistente y Pago
+        </div>
+      </div>
+
+      <!-- STEP 1: Ticket & Experience Selection -->
+      <div id="buyStep1" class="row g-4">
+        <div class="col-lg-8">
+          <div class="ep-card p-3 p-md-4">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+              <div>
+                <h2 class="h5 fw-bold mb-0">Elige tu tipo de entrada</h2>
+                <small class="text-secondary">Selecciona la cantidad deseada y luego presiona Continuar para registrar tus datos.</small>
+              </div>
+              <span class="badge text-bg-primary">Paso 1 de 2</span>
+            </div>
+            <div id="catalogContainer" class="d-grid gap-2">
+              <div class="text-secondary small">Cargando entradas...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-4 d-none d-lg-block">
+          <div class="ep-card ep-card-accent p-3 p-md-4 ep-sticky-summary">
+            <h3 class="h6 fw-bold mb-2"><i class="bi bi-bag-check text-info me-2"></i>Tu Selección</h3>
+            <div id="step1SummaryItems" class="small text-secondary py-2 border-top border-bottom border-secondary-subtle my-2">
+              Selecciona al menos 1 entrada para continuar.
+            </div>
+            <div class="d-flex justify-content-between align-items-center my-3">
+              <span class="text-secondary small">Total estimado</span>
+              <span class="fs-4 fw-bold text-white" id="step1SummaryTotal">S/ 0.00</span>
+            </div>
+            <button type="button" class="btn btn-primary btn-lg w-100 fw-bold" id="btnGoToStep2" onclick="goToBuyStep(2)" disabled>
+              Continuar al Registro <i class="bi bi-arrow-right ms-1"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mobile Sticky Bottom Bar for Step 1 -->
+      <div id="mobileStep1Bar" class="ep-mobile-bar d-lg-none">
+        <div class="d-flex justify-content-between align-items-center gap-2">
+          <div>
+            <div class="small text-secondary" style="font-size:0.72rem;">Total seleccionado</div>
+            <div class="fw-bold text-white fs-5" id="mobileStep1Total">S/ 0.00</div>
+          </div>
+          <button type="button" class="btn btn-primary fw-bold px-4" id="btnMobileGoToStep2" onclick="goToBuyStep(2)" disabled>
+            Continuar <i class="bi bi-arrow-right ms-1"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- STEP 2: Attendee Registration & Payment -->
+      <div id="buyStep2" class="row g-4 d-none">
+        <div class="col-lg-7">
+          <div class="mb-3">
+            <button type="button" class="btn btn-outline-light btn-sm" onclick="goToBuyStep(1)">
+              <i class="bi bi-arrow-left me-1"></i>Volver a Entradas
+            </button>
+          </div>
+
+          <div class="ep-card p-3 p-md-4 mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h3 class="h5 fw-bold mb-0"><i class="bi bi-person-vcard text-info me-2"></i>Registro del Asistente</h3>
+              <span class="badge text-bg-info">DNI Cifrado AES-256</span>
+            </div>
+            <p class="small text-secondary mb-3">Tu entrada QR llegará a tu correo electrónico y quedará vinculada de forma segura a tu documento de identidad.</p>
+            <div class="row g-3">
+              <div class="col-md-4">
+                <label class="form-label small fw-semibold">DNI / CE *</label>
+                <input id="buyerDni" class="form-control" placeholder="8 dígitos" />
+              </div>
+              <div class="col-md-8">
+                <label class="form-label small fw-semibold">Nombre completo *</label>
+                <input id="buyerName" class="form-control" placeholder="Nombres y apellidos" />
+              </div>
+              <div class="col-12">
+                <label class="form-label small fw-semibold">Correo electrónico * <span class="text-secondary fw-normal">(aquí enviaremos tu QR)</span></label>
+                <input id="buyerEmail" type="email" class="form-control" placeholder="correo@dominio.pe" />
+              </div>
+            </div>
+          </div>
+
+          <div class="ep-card p-3 p-md-4">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h3 class="h5 fw-bold mb-0"><i class="bi bi-credit-card-2-front text-success me-2"></i>Método de Pago</h3>
+              <span class="badge text-bg-success bg-opacity-25 text-success">Perú 🇵🇪</span>
+            </div>
+            <div class="row g-2" id="payOptionsGrid">
+              <div class="col-6" id="opt-mercadopago">
+                <div class="ep-pay-option active" data-pm="MERCADOPAGO" onclick="selectPayMethod(this)">
+                  <i class="bi bi-credit-card me-1 text-primary"></i>Mercado Pago
+                </div>
+              </div>
+              <div class="col-6" id="opt-izipay">
+                <div class="ep-pay-option" data-pm="IZIPAY" onclick="selectPayMethod(this)">
+                  <i class="bi bi-shield-lock me-1 text-danger"></i>Izipay Online
+                </div>
+              </div>
+              <div class="col-6" id="opt-yape">
+                <div class="ep-pay-option" data-pm="YAPE" onclick="selectPayMethod(this)">
+                  <i class="bi bi-phone-fill me-1" style="color:#a855f7;"></i>Yape Directo
+                </div>
+              </div>
+              <div class="col-6" id="opt-demo">
+                <div class="ep-pay-option" data-pm="DEMO" onclick="selectPayMethod(this)">
+                  <i class="bi bi-lightning-charge-fill me-1 text-warning"></i>Modo Demo
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-5">
+          <div class="ep-card ep-card-accent p-3 p-md-4 ep-sticky-summary">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h3 class="h6 fw-bold mb-0">Resumen de Compra</h3>
+              <span class="badge text-bg-dark border border-secondary mono" id="reserveTimer">10:00</span>
+            </div>
+            <div id="summaryItems" class="small text-secondary py-2 border-top border-bottom border-secondary-subtle my-2">
+              Selecciona al menos 1 entrada.
+            </div>
+            <div class="d-flex justify-content-between align-items-center my-3">
+              <span class="text-secondary small">Total a pagar</span>
+              <span class="fs-3 fw-bold text-white" id="summaryTotal">S/ 0.00</span>
+            </div>
+            <button class="btn btn-primary btn-lg w-100 fw-bold shadow" id="confirmBtn" onclick="confirmAndPay()">
+              <i class="bi bi-lock-fill me-1"></i>Confirmar y Pagar
+            </button>
+            <div id="buyerMsg" class="mt-2"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mode 2: Redeem Code -->
+    <div class="d-none" id="mode-code">
         <div class="ep-card p-4">
           <div class="d-flex justify-content-between align-items-center mb-2">
             <h3 class="h5 fw-bold mb-0">Canjear Código Promocional o Cortesía RR.PP.</h3>
@@ -230,7 +327,7 @@
       </div>
 
       <!-- Mode 3: Guest List -->
-      <div class="col-lg-9 d-none" id="mode-guest">
+      <div class="d-none" id="mode-guest">
         <div class="ep-card p-4">
           <div class="d-flex justify-content-between align-items-center mb-2">
             <h3 class="h5 fw-bold mb-0">Solicitar Acceso por Guest List</h3>
@@ -265,7 +362,6 @@
           <div id="guestPublicMsg"></div>
         </div>
       </div>
-    </div>
   </main>
 
   <!-- Digital Ticket Modal -->
@@ -438,6 +534,7 @@
     }
 
     async function loadCatalog() {
+      goToBuyStep(1);
       const sel = document.getElementById("buyerEventSelect");
       const eventId = sel.value;
       if (!eventId) return;
@@ -536,7 +633,7 @@
         : "";
 
       return `
-        <div class="ep-tier-card ${qty > 0 ? "selected" : ""} d-flex flex-wrap justify-content-between align-items-center gap-2 p-3 mb-2 rounded border border-secondary border-opacity-25 bg-dark bg-opacity-50">
+        <div class="ep-tier-card ep-ticket-row ${qty > 0 ? "selected" : ""} d-flex flex-wrap justify-content-between align-items-center gap-2 p-3 mb-2 rounded border border-secondary border-opacity-25 bg-dark bg-opacity-50">
           <div style="flex: 1 1 240px;">
             <div class="d-flex align-items-center gap-2 flex-wrap">
               <span class="fw-bold text-white fs-6">${EP.escapeHtml(i.name)}</span>
@@ -624,16 +721,60 @@
       box.innerHTML = html || `<div class="small text-secondary">Sin ítems disponibles.</div>`;
     }
 
+    function goToBuyStep(step) {
+      const s1 = document.getElementById("buyStep1");
+      const s2 = document.getElementById("buyStep2");
+      const mbar = document.getElementById("mobileStep1Bar");
+      const pill1 = document.getElementById("stepPill1");
+      const pill2 = document.getElementById("stepPill2");
+      const badge2 = document.getElementById("stepBadge2");
+      if (!s1 || !s2) return;
+
+      if (step === 2) {
+        const hasItems = catalogItems.some(i => (quantities[i.id] || 0) > 0);
+        if (!hasItems) {
+          return EP.toast("Selecciona al menos 1 entrada para continuar.");
+        }
+        s1.classList.add("d-none");
+        s2.classList.remove("d-none");
+        if (mbar) mbar.classList.add("d-none");
+        if (pill1) { pill1.classList.remove("active"); pill1.classList.add("done"); }
+        if (pill2) pill2.classList.add("active");
+        if (badge2) { badge2.classList.remove("text-bg-secondary"); badge2.classList.add("text-bg-primary"); }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        const dniInput = document.getElementById("buyerDni");
+        if (dniInput) setTimeout(() => dniInput.focus(), 200);
+      } else {
+        s2.classList.add("d-none");
+        s1.classList.remove("d-none");
+        if (mbar) mbar.classList.remove("d-none");
+        if (pill1) { pill1.classList.add("active"); pill1.classList.remove("done"); }
+        if (pill2) pill2.classList.remove("active");
+        if (badge2) { badge2.classList.add("text-bg-secondary"); badge2.classList.remove("text-bg-primary"); }
+      }
+    }
+
     function renderSummary() {
       const lines = catalogItems.filter(i => (quantities[i.id] || 0) > 0);
       const box = document.getElementById("summaryItems");
+      const box1 = document.getElementById("step1SummaryItems");
+      const btn2 = document.getElementById("btnGoToStep2");
+      const mBtn2 = document.getElementById("btnMobileGoToStep2");
+
       if (!lines.length) {
-        box.innerHTML = "Selecciona al menos 1 entrada o interacción.";
+        const emptyMsg = "Selecciona al menos 1 entrada o interacción.";
+        if (box) box.innerHTML = emptyMsg;
+        if (box1) box1.innerHTML = emptyMsg;
         document.getElementById("summaryTotal").textContent = "S/ 0.00";
+        if (document.getElementById("step1SummaryTotal")) document.getElementById("step1SummaryTotal").textContent = "S/ 0.00";
+        if (document.getElementById("mobileStep1Total")) document.getElementById("mobileStep1Total").textContent = "S/ 0.00";
+        if (btn2) btn2.disabled = true;
+        if (mBtn2) mBtn2.disabled = true;
         return;
       }
+
       let totalCents = 0;
-      box.innerHTML = lines.map(i => {
+      const linesHtml = lines.map(i => {
         const q = quantities[i.id];
         const sub = i.price_cents * q;
         totalCents += sub;
@@ -643,7 +784,15 @@
           <strong class="text-white">S/ ${(sub / 100).toFixed(2)}</strong>
         </div>`;
       }).join("");
-      document.getElementById("summaryTotal").textContent = `S/ ${(totalCents / 100).toFixed(2)}`;
+
+      const totalStr = `S/ ${(totalCents / 100).toFixed(2)}`;
+      if (box) box.innerHTML = linesHtml;
+      if (box1) box1.innerHTML = linesHtml;
+      document.getElementById("summaryTotal").textContent = totalStr;
+      if (document.getElementById("step1SummaryTotal")) document.getElementById("step1SummaryTotal").textContent = totalStr;
+      if (document.getElementById("mobileStep1Total")) document.getElementById("mobileStep1Total").textContent = totalStr;
+      if (btn2) btn2.disabled = false;
+      if (mBtn2) mBtn2.disabled = false;
     }
 
     async function showIssuedTicket(qrToken, labelCode, credId, dniHint) {
