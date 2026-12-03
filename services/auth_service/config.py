@@ -18,3 +18,4 @@ class AuthSettings(BaseServiceSettings):
     lockout_minutes: int = Field(default=15)
     superadmin_email: str = Field(default="superadmin@eventpass.pe")
     superadmin_password: str = Field(default="")
+    registration_service_url: str = Field(default="http://127.0.0.1:8001")

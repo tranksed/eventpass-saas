@@ -3644,8 +3644,17 @@
 
     async function createTeamUser() {
       try {
-        const res = await EP.api("/api/v1/auth/users", { method: "POST", body: JSON.stringify({ full_name: document.getElementById("newUserName").value, email: document.getElementById("newUserEmail").value, password: document.getElementById("newUserPass").value, role: document.getElementById("newUserRole").value }) });
-        EP.toast(`Usuario ${res.email} creado.`);
+        const res = await EP.api("/api/v1/auth/users", {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: document.getElementById("newUserName").value,
+            email: document.getElementById("newUserEmail").value,
+            password: document.getElementById("newUserPass").value,
+            role: document.getElementById("newUserRole").value,
+            require_email_confirmation: true,
+          }),
+        });
+        EP.toast(`Usuario ${res.email} creado. Se envió correo de confirmación.`);
         loadTeamUsers();
       } catch (e) { EP.showMsg("teamMsg", "err", e.message); }
     }

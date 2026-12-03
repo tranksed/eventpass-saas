@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pyotp
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from services.auth_service.config import AuthSettings
 from services.auth_service.models import PlatformDomainConfig, RefreshToken, Tenant, User
 from services.auth_service.schemas import (
+    ChangePasswordRequest,
     CheckDnsRequest,
     CheckDnsResponse,
     ConfigureDomainSslRequest,
@@ -52,6 +54,7 @@ from shared_kernel.crypto import (
     verify_password,
 )
 from shared_kernel.database import Base, create_service_db, get_db_session, init_db_schema
+from shared_kernel.email_service import dispatch_tenant_email_internal
 from shared_kernel.security import (
     CurrentActor,
     Role,
@@ -65,6 +68,16 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _resolve_public_base_url(request: Request) -> str:
+    """Resolve the public-facing scheme+host behind nginx reverse proxy."""
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if fwd_host and "auth-service" not in fwd_host:
+        proto = fwd_proto or request.url.scheme or "https"
+        return f"{proto}://{fwd_host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
 
 
 def create_auth_app(
@@ -117,6 +130,8 @@ def create_auth_app(
         is_pg = conn.dialect.name == "postgresql"
         alter_columns = [
             ("tenants", "custom_domain", "VARCHAR(255)"),
+            ("users", "email_verified", "BOOLEAN NOT NULL DEFAULT TRUE" if is_pg else "BOOLEAN NOT NULL DEFAULT 1"),
+            ("users", "verification_token_hash", "VARCHAR(64)"),
         ]
         for table, col, col_def in alter_columns:
             try:
@@ -387,6 +402,11 @@ def create_auth_app(
         )
         if user is None or not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials.")
+        if not getattr(user, "email_verified", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Debes confirmar tu correo electrónico antes de iniciar sesión. Revisa tu bandeja de entrada.",
+            )
 
         now = datetime.now(timezone.utc)
         locked_until = _as_utc(user.locked_until)
@@ -488,9 +508,75 @@ def create_auth_app(
         await db.commit()
         return {"mfa_enabled": True}
 
+    @app.get("/api/v1/auth/confirm-email", response_class=HTMLResponse)
+    async def confirm_user_email(token: str, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+        """Confirm a newly created sub-admin / supervisor / validator email address."""
+        if not token or len(token) < 16:
+            return HTMLResponse(
+                "<html><body style='font-family:sans-serif;background:#090c14;color:#f1f5f9;text-align:center;padding:60px;'>"
+                "<h2 style='color:#ef4444;'>Enlace inválido</h2><p>El token de confirmación no es válido.</p></body></html>",
+                status_code=400,
+            )
+        tok_hash = hash_opaque_token(token.strip())
+        user = await db.scalar(select(User).where(User.verification_token_hash == tok_hash).limit(1))
+        if user is None:
+            return HTMLResponse(
+                "<html><body style='font-family:sans-serif;background:#090c14;color:#f1f5f9;text-align:center;padding:60px;'>"
+                "<h2 style='color:#f59e0b;'>Enlace expirado o ya utilizado</h2><p>Si ya confirmaste tu cuenta, puedes iniciar sesión directamente.</p></body></html>",
+                status_code=404,
+            )
+        user.email_verified = True
+        user.verification_token_hash = None
+        await db.commit()
+        portal_path = "/validar" if user.role == Role.VALIDATOR.value else "/admin"
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#090c14;color:#f1f5f9;text-align:center;padding:60px;'>"
+            f"<div style='max-width:460px;margin:auto;background:#161c2d;padding:32px;border-radius:16px;border:1px solid #334155;'>"
+            f"<h2 style='color:#10b981;margin-top:0;'>✅ Correo Confirmado</h2>"
+            f"<p>Hola <strong>{user.full_name}</strong>, tu cuenta ({user.role}) ya está activa y verificada.</p>"
+            f"<a href='{portal_path}' style='display:inline-block;margin-top:16px;padding:12px 24px;background:#7c3aed;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;'>Ir al Panel</a>"
+            f"</div></body></html>"
+        )
+
+    @app.post("/api/v1/auth/change-password")
+    async def change_own_password(
+        payload: ChangePasswordRequest,
+        request: Request,
+        actor: CurrentActor = Depends(require_any_staff),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Allow authenticated user to change their own password and send security alert email."""
+        user = await db.scalar(select(User).where(User.id == actor.user_id, User.tenant_id == actor.tenant_id))
+        if user is None or not verify_password(payload.current_password, user.password_hash):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Contraseña actual incorrecta.")
+        user.password_hash = hash_password(payload.new_password)
+        await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+        await db.commit()
+
+        html_body = (
+            f"<div style='font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='color:#7c3aed;margin-top:0;'>🔐 Cambio de Contraseña Confirmado</h2>"
+            f"<p>Hola <strong>{user.full_name}</strong>,</p>"
+            f"<p>Te confirmamos que la contraseña de tu cuenta <strong>{user.email}</strong> ({user.role}) en EventPass SaaS ha sido actualizada.</p>"
+            f"<p style='font-size:13px;color:#64748b;'>Si no realizaste este cambio, contacta inmediatamente al administrador de tu evento.</p>"
+            f"</div>"
+        )
+        asyncio.create_task(
+            dispatch_tenant_email_internal(
+                cfg.registration_service_url,
+                cfg.internal_service_token,
+                user.tenant_id,
+                user.email,
+                "🔐 Contraseña actualizada — EventPass SaaS",
+                html_body,
+            )
+        )
+        return {"ok": True, "message": "Contraseña actualizada y notificación enviada al correo."}
+
     @app.post("/api/v1/auth/users", response_model=UserSummary, status_code=status.HTTP_201_CREATED)
     async def create_company_user(
         payload: CreateUserRequest,
+        request: Request,
         actor: CurrentActor = Depends(require_admin),
         db: AsyncSession = Depends(get_db),
     ) -> UserSummary:
@@ -503,15 +589,57 @@ def create_auth_app(
         if existing is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User email already exists in tenant.")
 
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == actor.tenant_id))
+        tenant_slug = tenant.slug if tenant else ""
+        needs_confirm = bool(payload.require_email_confirmation)
+        raw_verif = generate_secure_token(32) if needs_confirm else None
+
         new_user = User(
             tenant_id=actor.tenant_id,
             email=payload.email.lower(),
             full_name=payload.full_name,
             password_hash=hash_password(payload.password),
             role=payload.role.value,
+            email_verified=not needs_confirm,
+            verification_token_hash=hash_opaque_token(raw_verif) if raw_verif else None,
         )
         db.add(new_user)
         await db.commit()
+
+        base_url = _resolve_public_base_url(request)
+        portal_url = f"{base_url}/validar" if payload.role == Role.VALIDATOR else f"{base_url}/admin"
+        confirm_block = (
+            f"<p style='margin:18px 0;'><a href='{base_url}/api/v1/auth/confirm-email?token={raw_verif}' "
+            f"style='background:#10b981;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold;'>"
+            f"✅ Confirmar mi Correo y Activar Cuenta</a></p>"
+            f"<p style='font-size:12px;color:#64748b;'>Debes confirmar tu correo antes de iniciar sesión.</p>"
+            if raw_verif
+            else ""
+        )
+        html_body = (
+            f"<div style='font-family:sans-serif;max-width:540px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='color:#7c3aed;margin-top:0;'>Bienvenido al Equipo — EventPass SaaS</h2>"
+            f"<p>Hola <strong>{new_user.full_name}</strong>, se ha creado tu acceso con el rol <strong>{new_user.role}</strong>.</p>"
+            f"<ul>"
+            f"<li><strong>Empresa (Slug):</strong> <code>{tenant_slug}</code></li>"
+            f"<li><strong>Correo:</strong> {new_user.email}</li>"
+            f"<li><strong>Acceso:</strong> <a href='{portal_url}'>{portal_url}</a></li>"
+            f"</ul>"
+            f"{confirm_block}"
+            f"<p style='font-size:12px;color:#64748b;'>Por seguridad, solicita tu contraseña al administrador y cámbiala al ingresar.</p>"
+            f"</div>"
+        )
+        asyncio.create_task(
+            dispatch_tenant_email_internal(
+                cfg.registration_service_url,
+                cfg.internal_service_token,
+                actor.tenant_id,
+                new_user.email,
+                f"🎟️ Acceso {new_user.role} creado — Confirma tu correo" if raw_verif else f"🎟️ Acceso {new_user.role} creado — EventPass SaaS",
+                html_body,
+            )
+        )
+
         await audit.record(
             tenant_id=actor.tenant_id,
             service=cfg.service_name,
@@ -520,7 +648,7 @@ def create_auth_app(
             actor_role=actor.role.value,
             resource_type="user",
             resource_id=new_user.id,
-            metadata={"assigned_role": payload.role.value},
+            metadata={"assigned_role": payload.role.value, "require_email_confirmation": needs_confirm},
         )
         return UserSummary(
             id=new_user.id,
@@ -529,6 +657,7 @@ def create_auth_app(
             full_name=new_user.full_name,
             role=Role(new_user.role),
             mfa_enabled=new_user.mfa_enabled,
+            email_verified=new_user.email_verified,
             is_active=new_user.is_active,
         )
 
@@ -872,6 +1001,25 @@ def create_auth_app(
         # Invalidate existing active refresh tokens so stale sessions get terminated
         await db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
         await db.commit()
+
+        html_body = (
+            f"<div style='font-family:sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='color:#7c3aed;margin-top:0;'>🔐 Contraseña Restablecida</h2>"
+            f"<p>Hola <strong>{user.full_name}</strong>,</p>"
+            f"<p>La contraseña de tu cuenta <strong>{user.email}</strong> ({user.role}) fue restablecida por el administrador de la plataforma.</p>"
+            f"<p style='font-size:13px;color:#64748b;'>Todas tus sesiones anteriores fueron cerradas por seguridad. Solicita tu nueva clave al administrador.</p>"
+            f"</div>"
+        )
+        asyncio.create_task(
+            dispatch_tenant_email_internal(
+                cfg.registration_service_url,
+                cfg.internal_service_token,
+                tenant_id,
+                user.email,
+                "🔐 Tu contraseña ha sido restablecida — EventPass SaaS",
+                html_body,
+            )
+        )
 
         await audit.record(
             tenant_id=tenant_id,

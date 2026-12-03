@@ -622,3 +622,37 @@ async def send_email_async(
             "provider": f"{provider.lower()}:{mode.lower()}",
             "error": str(exc),
         }
+
+
+async def dispatch_tenant_email_internal(
+    registration_service_url: str,
+    internal_token: str,
+    tenant_id: str,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    qr_token: str | None = None,
+) -> dict[str, Any]:
+    """Forward an email dispatch request from auth/accreditation services to registration-service."""
+    if not to_email or not to_email.strip():
+        return {"status": "skipped", "reason": "empty_recipient"}
+    try:
+        async with httpx.AsyncClient(base_url=registration_service_url.rstrip("/"), timeout=15.0) as client:
+            resp = await client.post(
+                "/internal/registration/email/send",
+                headers={"X-Internal-Service-Token": internal_token},
+                json={
+                    "tenant_id": tenant_id,
+                    "to_email": to_email.strip(),
+                    "subject": subject,
+                    "html_body": html_body,
+                    "qr_token": qr_token,
+                },
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            logger.warning("Internal email dispatch returned %s: %s", resp.status_code, resp.text[:200])
+            return {"status": "failed", "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        logger.warning("Internal email dispatch deferred (%s): %s", to_email, exc)
+        return {"status": "deferred", "error": str(exc)}

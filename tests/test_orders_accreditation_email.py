@@ -1162,3 +1162,125 @@ async def test_multi_provider_email_config_and_delivery(tmp_path: Path, keys_dir
             assert test_res.json()["status"] == "delivered"
             assert test_res.json()["provider"] == "api:resend"
             assert any("api.resend.com" in u for u in called_urls)
+
+
+@pytest.mark.asyncio
+async def test_email_confirmations_and_manuals(tmp_path: Path, keys_dir: Path, monkeypatch):
+    """Test sub-admin/supervisor/validator email confirmation, password change alert, and Staff/RRPP manuals."""
+    from services.auth_service.app import create_auth_app
+    from services.auth_service.config import AuthSettings
+    from services.accreditation_service.app import create_accreditation_app
+    from services.accreditation_service.config import AccreditationSettings
+    import services.auth_service.app as auth_mod
+    import services.accreditation_service.app as accred_mod
+
+    sent_emails: list[dict] = []
+
+    async def _fake_dispatch(reg_url, internal_tok, tenant_id, to_email, subject, html_body, qr_token=None):
+        sent_emails.append({"tenant_id": tenant_id, "to": to_email, "subject": subject, "html": html_body})
+        return {"status": "delivered"}
+
+    monkeypatch.setattr(auth_mod, "dispatch_tenant_email_internal", _fake_dispatch)
+    monkeypatch.setattr(accred_mod, "dispatch_tenant_email_internal", _fake_dispatch)
+
+    auth_settings = AuthSettings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'auth_confirm.db'}",
+        keys_dir=keys_dir,
+        internal_service_token="test-internal-token",
+    )
+    auth_app = create_auth_app(auth_settings)
+    accred_settings = AccreditationSettings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'accred_manual.db'}",
+        keys_dir=keys_dir,
+        internal_service_token="test-internal-token",
+    )
+    accred_app = create_accreditation_app(accred_settings)
+
+    async with auth_app.router.lifespan_context(auth_app):
+        async with AsyncClient(transport=ASGITransport(app=auth_app), base_url="http://test") as client:
+            reg = await client.post(
+                "/api/v1/auth/tenants/register",
+                json={
+                    "company_name": "Org Mail Test",
+                    "company_slug": "org-mail",
+                    "admin_full_name": "Admin Principal",
+                    "admin_email": "admin@orgmail.pe",
+                    "admin_password": "AdminPassword!123",
+                },
+            )
+            assert reg.status_code == 201
+            admin_token = reg.json()["tokens"]["access_token"]
+            tenant_id = reg.json()["tenant_id"]
+
+            # Create SUPERVISOR requiring email confirmation
+            sup = await client.post(
+                "/api/v1/auth/users",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={
+                    "email": "sup@orgmail.pe",
+                    "full_name": "Sup Mail",
+                    "password": "SupPassword!123",
+                    "role": "SUPERVISOR",
+                    "require_email_confirmation": True,
+                },
+            )
+            assert sup.status_code == 201
+            assert sup.json()["email_verified"] is False
+
+            # Let background task run
+            await asyncio.sleep(0.05)
+            sup_emails = [e for e in sent_emails if e["to"] == "sup@orgmail.pe"]
+            assert len(sup_emails) == 1
+            assert "confirm-email?token=" in sup_emails[0]["html"]
+
+            # Login BEFORE confirming must be blocked (403)
+            bad_login = await client.post(
+                "/api/v1/auth/login",
+                json={"tenant_slug": "org-mail", "email": "sup@orgmail.pe", "password": "SupPassword!123"},
+            )
+            assert bad_login.status_code == 403
+
+            # Extract confirmation token from email HTML and confirm
+            import re
+            m = re.search(r"confirm-email\?token=([A-Za-z0-9_\-]+)", sup_emails[0]["html"])
+            assert m is not None
+            confirm_res = await client.get(f"/api/v1/auth/confirm-email?token={m.group(1)}")
+            assert confirm_res.status_code == 200
+            assert "Correo Confirmado" in confirm_res.text
+
+            # Login AFTER confirming succeeds
+            ok_login = await client.post(
+                "/api/v1/auth/login",
+                json={"tenant_slug": "org-mail", "email": "sup@orgmail.pe", "password": "SupPassword!123"},
+            )
+            assert ok_login.status_code == 200
+            sup_token = ok_login.json()["access_token"]
+
+            # Change password sends notification email
+            chg = await client.post(
+                "/api/v1/auth/change-password",
+                headers={"Authorization": f"Bearer {sup_token}"},
+                json={"current_password": "SupPassword!123", "new_password": "NewSupPassword!456"},
+            )
+            assert chg.status_code == 200
+            await asyncio.sleep(0.05)
+            assert any("Cambio de Contraseña" in e["html"] for e in sent_emails if e["to"] == "sup@orgmail.pe")
+
+    # Test Accreditation Staff invite link + manual email
+    async with accred_app.router.lifespan_context(accred_app):
+        async with AsyncClient(transport=ASGITransport(app=accred_app), base_url="http://test") as client:
+            comp = await client.post(
+                "/api/v1/accreditation/companies",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={
+                    "event_id": "evt-mail-1",
+                    "company_name": "Sponsor Stand Alpha",
+                    "contact_email": "rrhh@alpha.pe",
+                },
+            )
+            assert comp.status_code == 201
+            await asyncio.sleep(0.05)
+            alpha_emails = [e for e in sent_emails if e["to"] == "rrhh@alpha.pe"]
+            assert len(alpha_emails) == 1
+            assert "Manual Resumido" in alpha_emails[0]["html"]
+            assert "/acreditacion?token=" in alpha_emails[0]["html"]

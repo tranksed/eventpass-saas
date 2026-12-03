@@ -107,6 +107,7 @@ services:
       DNI_BLIND_INDEX_PEPPER: ${DNI_BLIND_INDEX_PEPPER}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
       AUDIT_SERVICE_URL: http://audit-service:8000
+      REGISTRATION_SERVICE_URL: http://registration-service:8000
       KEYS_DIR: /app/data/keys
       SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-superadmin@eventpass.pe}
       SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
@@ -177,6 +178,7 @@ services:
       DNI_BLIND_INDEX_PEPPER: ${DNI_BLIND_INDEX_PEPPER}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
       AUDIT_SERVICE_URL: http://audit-service:8000
+      REGISTRATION_SERVICE_URL: http://registration-service:8000
       KEYS_DIR: /app/data/keys
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
     healthcheck:

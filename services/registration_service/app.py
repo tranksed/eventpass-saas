@@ -510,6 +510,7 @@ def create_registration_app(
             order.credential_id = cred_id
             order.qr_token = qr_token
             await db.commit()
+
             return order, cred_id, qr_token
 
     @app.get("/health")
@@ -588,6 +589,7 @@ def create_registration_app(
         )
         db.add(event)
         await db.commit()
+
         await audit.record(
             tenant_id=actor.tenant_id,
             service=cfg.service_name,
@@ -642,6 +644,7 @@ def create_registration_app(
             event.is_active = payload.is_active
 
         await db.commit()
+
         return _event_to_response(event)
 
     @app.patch("/api/v1/registration/events/{event_id}/dni-limit", response_model=EventResponse)
@@ -654,6 +657,7 @@ def create_registration_app(
         event = await _resolve_event(event_id, actor, db)
         event.max_purchases_per_dni = payload.max_purchases_per_dni
         await db.commit()
+
         await audit.record(
             tenant_id=event.tenant_id,
             service=cfg.service_name,
@@ -719,6 +723,7 @@ def create_registration_app(
         )
         db.add(item)
         await db.commit()
+
         await audit.record(
             tenant_id=actor.tenant_id,
             service=cfg.service_name,
@@ -773,6 +778,7 @@ def create_registration_app(
             item.stock_total = payload.stock_total
 
         await db.commit()
+
         await audit.record(
             tenant_id=event.tenant_id,
             service=cfg.service_name,
@@ -817,6 +823,7 @@ def create_registration_app(
 
         await db.delete(item)
         await db.commit()
+
         await audit.record(
             tenant_id=actor.tenant_id,
             service=cfg.service_name,
@@ -998,6 +1005,7 @@ def create_registration_app(
 
             order.checkout_url = checkout_url
             await db.commit()
+
             return OrderResponse(
                 order_id=order.id,
                 event_id=order.event_id,
@@ -1080,6 +1088,7 @@ def create_registration_app(
             )
         )
         await db.commit()
+
         await audit.record(
             tenant_id=order.tenant_id,
             service=cfg.service_name,
@@ -1279,6 +1288,7 @@ def create_registration_app(
         conf.updated_at = datetime.now(timezone.utc)
 
         await db.commit()
+
         await audit.record(
             tenant_id=event.tenant_id,
             service=cfg.service_name,
@@ -1363,6 +1373,7 @@ def create_registration_app(
             order.checkout_url = checkout_url
             order.gateway_response_json = json.dumps(mp_res)
             await db.commit()
+
             return InitiatePaymentResponse(
                 order_id=order.id,
                 event_id=order.event_id,
@@ -1381,6 +1392,7 @@ def create_registration_app(
             order.checkout_url = checkout_url
             order.gateway_response_json = json.dumps(iz_res)
             await db.commit()
+
             return InitiatePaymentResponse(
                 order_id=order.id,
                 event_id=order.event_id,
@@ -1395,6 +1407,7 @@ def create_registration_app(
             yape_info = YapeGateway.generate_yape_details(order, event, conf)
             order.gateway_response_json = json.dumps(yape_info)
             await db.commit()
+
             return InitiatePaymentResponse(
                 order_id=order.id,
                 event_id=order.event_id,
@@ -1538,6 +1551,7 @@ def create_registration_app(
                         .values(stock_reserved=CatalogItem.stock_reserved - oi.quantity)
                     )
                 await db.commit()
+
             return {"order_id": order.id, "status": order.status, "credential_id": None, "qr_token": None}
 
         return await _complete_paid_order(db, order, payload.payment_reference)
@@ -1578,6 +1592,7 @@ def create_registration_app(
     async def create_promoter(
         event_id: str,
         payload: CreatePromoterRequest,
+        request: Request,
         actor: CurrentActor = Depends(require_admin_or_supervisor),
         db: AsyncSession = Depends(get_db),
     ) -> PromoterStatsResponse:
@@ -1599,6 +1614,33 @@ def create_registration_app(
         )
         db.add(prom)
         await db.commit()
+
+
+        if prom.email:
+            base_url = _resolve_public_base_url(request)
+            mail_cfg = await _get_tenant_email_settings(db, event.tenant_id)
+            prom_html = (
+                f"<div style='font-family:sans-serif;max-width:580px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+                f"<h2 style='color:#f59e0b;margin-top:0;'>🎟️ Bienvenido Promotor RR.PP. — {event.name}</h2>"
+                f"<p>Hola <strong>{prom.name}</strong>, ya estás registrado como promotor oficial RR.PP. con el prefijo <code>{prom.code_prefix}</code>.</p>"
+                f"<hr style='border:none;border-top:1px solid #e2e8f0;margin:16px 0;' />"
+                f"<h3 style='font-size:15px;color:#0f172a;margin-bottom:8px;'>📘 Manual Resumido — Códigos Nominativos</h3>"
+                f"<ol style='font-size:13px;color:#334155;padding-left:18px;line-height:1.6;'>"
+                f"<li>Recibirás lotes de códigos nominativos con tu prefijo (<code>{prom.code_prefix}-XXXX</code>).</li>"
+                f"<li>Entrega un código único a cada invitado o cliente.</li>"
+                f"<li>Tu invitado debe ingresar a <a href='{base_url}/comprar'>{base_url}/comprar</a>, seleccionar <strong>Canjear Código RR.PP.</strong>, e ingresar su <strong>DNI</strong> y <strong>Correo</strong> para recibir su entrada QR nominativa.</li>"
+                f"<li>Cada código es de un solo uso y queda registrado a tu nombre para el control de comisiones y métricas.</li>"
+                f"</ol>"
+                f"</div>"
+            )
+            asyncio.create_task(
+                send_email_async(
+                    mail_cfg,
+                    to_email=prom.email,
+                    subject=f"🎟️ Registro Promotor RR.PP. ({prom.code_prefix}) — {event.name}",
+                    html_body=prom_html,
+                )
+            )
         return PromoterStatsResponse(
             id=prom.id,
             name=prom.name,
@@ -1644,6 +1686,7 @@ def create_registration_app(
         if payload.is_active is not None:
             prom.is_active = payload.is_active
         await db.commit()
+
 
         codes_total = await db.scalar(select(func.count(CourtesyCode.id)).where(CourtesyCode.promoter_id == prom.id))
         codes_redeemed = await db.scalar(
@@ -1696,6 +1739,7 @@ def create_registration_app(
         await db.execute(delete(CourtesyCode).where(CourtesyCode.promoter_id == prom.id))
         await db.delete(prom)
         await db.commit()
+
         return {"status": "deleted", "promoter_id": promoter_id}
 
     @app.get("/api/v1/registration/events/{event_id}/promoters", response_model=list[PromoterStatsResponse])
@@ -1751,6 +1795,7 @@ def create_registration_app(
     async def create_courtesy_code_batch(
         event_id: str,
         payload: CreateCodeBatchRequest,
+        request: Request,
         actor: CurrentActor = Depends(require_admin_or_supervisor),
         db: AsyncSession = Depends(get_db),
     ) -> list[CourtesyCodeResponse]:
@@ -1763,6 +1808,7 @@ def create_registration_app(
 
         prefix = "CORT"
         prom_name = ""
+        prom_email = ""
         if payload.promoter_id:
             prom = await db.scalar(
                 select(Promoter).where(Promoter.id == payload.promoter_id, Promoter.event_id == event_id)
@@ -1771,6 +1817,7 @@ def create_registration_app(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Promoter not found.")
             prefix = prom.code_prefix
             prom_name = prom.name
+            prom_email = prom.email or ""
 
         now = datetime.now(timezone.utc)
         expires_at = payload.expires_at
@@ -1792,6 +1839,30 @@ def create_registration_app(
             db.add(c)
             created.append(c)
         await db.commit()
+
+        if prom_email:
+            base_url = _resolve_public_base_url(request)
+            mail_cfg = await _get_tenant_email_settings(db, event.tenant_id)
+            codes_li = "".join(f"<li><code>{c.code}</code></li>" for c in created[:50])
+            extra_note = f"<p><em>...y {len(created) - 50} códigos adicionales.</em></p>" if len(created) > 50 else ""
+            batch_html = (
+                f"<div style='font-family:sans-serif;max-width:580px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+                f"<h2 style='color:#7c3aed;margin-top:0;'>🎟️ Lote de {len(created)} Códigos RR.PP. — {event.name}</h2>"
+                f"<p>Hola <strong>{prom_name}</strong>, se emitieron <strong>{len(created)} códigos</strong> para <strong>{item.name}</strong>"
+                f"{f' (Día válido: <strong>{payload.valid_day}</strong>)' if payload.valid_day else ''}.</p>"
+                f"<ul style='font-family:monospace;font-size:13px;background:#f8fafc;padding:12px 24px;border-radius:8px;'>{codes_li}</ul>"
+                f"{extra_note}"
+                f"<p style='font-size:13px;color:#334155;'>Tus invitados deben canjear su código en <a href='{base_url}/comprar'>{base_url}/comprar</a> ingresando su DNI y correo.</p>"
+                f"</div>"
+            )
+            asyncio.create_task(
+                send_email_async(
+                    mail_cfg,
+                    to_email=prom_email,
+                    subject=f"🎟️ {len(created)} Códigos Nominativos ({prefix}) — {event.name}",
+                    html_body=batch_html,
+                )
+            )
         return [
             CourtesyCodeResponse(
                 id=c.id,
@@ -1865,6 +1936,7 @@ def create_registration_app(
         if payload.expires_at is not None:
             c.expires_at = payload.expires_at
         await db.commit()
+
         item = await db.scalar(select(CatalogItem).where(CatalogItem.id == c.catalog_item_id))
         prom = await db.scalar(select(Promoter).where(Promoter.id == c.promoter_id)) if c.promoter_id else None
         return CourtesyCodeResponse(
@@ -1899,6 +1971,7 @@ def create_registration_app(
             )
         await db.delete(c)
         await db.commit()
+
         return {"status": "deleted", "code_id": code_id}
 
     @app.post("/api/v1/registration/public/redeem-code")
@@ -1922,6 +1995,7 @@ def create_registration_app(
             if exp < now:
                 cc.status = "EXPIRED"
                 await db.commit()
+
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="El código de cortesía ha expirado.")
 
         item = await db.scalar(select(CatalogItem).where(CatalogItem.id == cc.catalog_item_id))
@@ -1944,6 +2018,7 @@ def create_registration_app(
         cc.credential_id = cred_id
         cc.redeemed_at = now
         await db.commit()
+
         return {
             "status": "REDEEMED",
             "order_id": order.id,
@@ -2036,6 +2111,7 @@ def create_registration_app(
             db.add(pt)
 
         await db.commit()
+
         return PhysicalBatchResponse(
             id=batch.id,
             event_id=batch.event_id,
@@ -2165,6 +2241,7 @@ def create_registration_app(
         await db.execute(delete(PhysicalTicket).where(PhysicalTicket.batch_id == batch.id))
         await db.delete(batch)
         await db.commit()
+
         return {"status": "deleted", "batch_id": batch_id}
 
     # ------------------------------------------------------------------
@@ -2252,6 +2329,7 @@ def create_registration_app(
             row.api_key_encrypted = pii_crypto.encrypt(payload.api_key, aad="smtp")
 
         await db.commit()
+
         return _email_row_to_response(row)
 
     @app.post("/api/v1/registration/email-config/test")
@@ -2275,6 +2353,30 @@ def create_registration_app(
             html_body=test_html,
         )
         return res
+
+    @app.post("/internal/registration/email/send")
+    async def internal_send_tenant_email(
+        payload: dict[str, Any],
+        _: None = Depends(require_internal),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Internal endpoint allowing auth-service and accreditation-service to send emails using tenant SMTP/API."""
+        tenant_id = str(payload.get("tenant_id") or "")
+        to_email = str(payload.get("to_email") or "").strip()
+        subject = str(payload.get("subject") or "Notificación EventPass")
+        html_body = str(payload.get("html_body") or "")
+        qr_token = payload.get("qr_token")
+        if not to_email:
+            return {"status": "skipped", "reason": "empty_recipient"}
+        mail_settings = await _get_tenant_email_settings(db, tenant_id)
+        qr_bytes = generate_qr_with_logo(qr_token, None, "#8b5cf6") if qr_token else None
+        return await send_email_async(
+            mail_settings,
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            qr_png_bytes=qr_bytes,
+        )
 
     # ------------------------------------------------------------------
     # Guest List (Public Request + 1-Click Approval -> QR)
@@ -2317,6 +2419,7 @@ def create_registration_app(
         )
         db.add(entry)
         await db.commit()
+
         return GuestListEntryResponse(
             id=entry.id,
             event_id=entry.event_id,
@@ -2377,6 +2480,7 @@ def create_registration_app(
             entry.reviewed_by = actor.user_id
             entry.reviewed_at = now
             await db.commit()
+
         else:
             event = await db.scalar(select(Event).where(Event.id == entry.event_id))
             item = await db.scalar(select(CatalogItem).where(CatalogItem.id == entry.catalog_item_id))
@@ -2401,6 +2505,7 @@ def create_registration_app(
             entry.reviewed_by = actor.user_id
             entry.reviewed_at = now
             await db.commit()
+
 
         return GuestListEntryResponse(
             id=entry.id,
@@ -2450,6 +2555,7 @@ def create_registration_app(
             job.status = "RUNNING"
             await db.commit()
 
+
             items = (await db.scalars(select(CatalogItem).where(CatalogItem.event_id == event_id))).all()
             item_by_code = {i.code.upper(): i for i in items}
             report: list[dict[str, Any]] = []
@@ -2487,6 +2593,7 @@ def create_registration_app(
             job.report_json = json.dumps(report[:200])
             job.completed_at = datetime.now(timezone.utc)
             await db.commit()
+
 
     @app.post("/api/v1/registration/events/{event_id}/bulk-import", status_code=status.HTTP_202_ACCEPTED)
     async def upload_bulk_import(
@@ -2563,6 +2670,7 @@ def create_registration_app(
         )
         db.add(job)
         await db.commit()
+
         background_tasks.add_task(_run_bulk_job, job.id, event.id, parsed_rows)
         return {"job_id": job.id, "total_rows": job.total_rows, "status": job.status}
 
@@ -2765,6 +2873,7 @@ def create_registration_app(
         )
         db.add(rec)
         await db.commit()
+
         return {"complaint_code": code, "status": rec.status}
 
     @app.get("/api/v1/registration/complaints")
@@ -2860,6 +2969,7 @@ def create_registration_app(
             raise HTTPException(status_code=422, detail="Campo booleano 'is_active' requerido")
         event.is_active = payload["is_active"]
         await db.commit()
+
         await db.refresh(event)
         await audit.record(
             tenant_id=event.tenant_id,
@@ -3055,6 +3165,7 @@ def create_registration_app(
                 order.status = "CANCELLED"
 
         await db.commit()
+
         return {"status": "ok", "order_id": order.id, "order_status": order.status}
 
     @app.delete("/api/v1/registration/orders/{order_id}")
@@ -3122,6 +3233,7 @@ def create_registration_app(
 
         await db.commit()
 
+
         await audit.record(
             tenant_id=order.tenant_id,
             service=cfg.service_name,
@@ -3168,6 +3280,7 @@ def create_registration_app(
             order.credential_id = cid
             order.qr_token = qr_tok
             await db.commit()
+
 
         buyer_email = pii_crypto.decrypt(participant.email_encrypted, aad=event.id)
         buyer_name = pii_crypto.decrypt(participant.full_name_encrypted, aad=event.id)
@@ -3234,6 +3347,7 @@ def create_registration_app(
         )
         await db.commit()
 
+
         accred_stats = {"deleted_credentials": 0, "deleted_checkins": 0}
         headers = {"X-Internal-Service-Token": cfg.internal_service_token}
         try:
@@ -3286,6 +3400,7 @@ def create_registration_app(
         event = await _resolve_event(event_id, actor, db)
         await _delete_event_cascade(db, event.id)
         await db.commit()
+
         await audit.record(
             tenant_id=event.tenant_id,
             service=cfg.service_name,
@@ -3311,6 +3426,7 @@ def create_registration_app(
         slug = event.slug
         await _delete_event_cascade(db, event.id)
         await db.commit()
+
         await audit.record(
             tenant_id=tid,
             service=cfg.service_name,
@@ -3333,6 +3449,7 @@ def create_registration_app(
         for ev in events:
             await _delete_event_cascade(db, ev.id)
         await db.commit()
+
         return {"deleted_events": len(events)}
 
     @app.get("/api/v1/registration/events/{event_id}/tickets-monitor")

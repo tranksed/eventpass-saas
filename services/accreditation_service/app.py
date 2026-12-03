@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 import jwt
 import qrcode
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
@@ -72,6 +72,7 @@ from shared_kernel.crypto import (
     verify_qr_credential,
 )
 from shared_kernel.database import Base, create_service_db, get_db_session, init_db_schema
+from shared_kernel.email_service import dispatch_tenant_email_internal
 from shared_kernel.security import (
     CurrentActor,
     Role,
@@ -447,6 +448,7 @@ def create_accreditation_app(
     )
     async def create_accredited_company(
         payload: CreateAccreditedCompanyRequest,
+        request: Request,
         actor: CurrentActor = Depends(require_admin_or_supervisor),
         db: AsyncSession = Depends(get_db),
     ) -> AccreditedCompanyResponse:
@@ -478,6 +480,39 @@ def create_accreditation_app(
         )
         db.add(company)
         await db.commit()
+
+        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+        fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        base_url = f"{fwd_proto or request.url.scheme or 'https'}://{fwd_host}".rstrip("/") if (fwd_host and "accreditation-service" not in fwd_host) else str(request.base_url).rstrip("/")
+        full_invite_url = f"{base_url}/acreditacion?token={raw_invite}"
+
+        manual_html = (
+            f"<div style='font-family:sans-serif;max-width:580px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='color:#7c3aed;margin-top:0;'>🎟️ Link Privado de Acreditación Staff — {company.company_name}</h2>"
+            f"<p>Hola, se ha habilitado tu enlace privado para acreditar al personal de <strong>{company.company_name}</strong> (Cupo asignado: <strong>{quota} personas</strong>).</p>"
+            f"<p style='margin:16px 0;'><a href='{full_invite_url}' style='background:#7c3aed;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold;'>🔗 Abrir Portal de Acreditación Staff</a></p>"
+            f"<p style='font-size:12px;color:#475569;word-break:break-all;'>Enlace directo: {full_invite_url}</p>"
+            f"<hr style='border:none;border-top:1px solid #e2e8f0;margin:18px 0;' />"
+            f"<h3 style='font-size:15px;color:#0f172a;margin-bottom:8px;'>📘 Manual Resumido — ¿Cómo registrar a tu personal?</h3>"
+            f"<ol style='font-size:13px;color:#334155;padding-left:18px;line-height:1.6;'>"
+            f"<li>Ingresa al enlace privado desde tu PC o celular (no requiere crear contraseña).</li>"
+            f"<li>Completa los datos de cada integrante: <strong>Nombre Completo</strong>, <strong>DNI (8 dígitos)</strong> y <strong>Cargo / Área</strong>.</li>"
+            f"<li>Al registrar cada persona, el sistema genera automáticamente su <strong>QR criptográfico</strong> y su <strong>código corto</strong> (<code>STF-...</code>).</li>"
+            f"<li>El día del evento, tu equipo puede ingresar presentando su <strong>QR</strong> o su <strong>DNI físico</strong> en la puerta asignada.</li>"
+            f"</ol>"
+            f"<p style='font-size:12px;color:#64748b;'>Vigencia del enlace hasta: {expires_at.strftime('%d/%m/%Y %H:%M UTC')}</p>"
+            f"</div>"
+        )
+        asyncio.create_task(
+            dispatch_tenant_email_internal(
+                cfg.registration_service_url,
+                cfg.internal_service_token,
+                actor.tenant_id,
+                payload.contact_email.lower().strip(),
+                f"🎟️ Link de Acreditación Staff y Manual — {company.company_name}",
+                manual_html,
+            )
+        )
 
         await audit.record(
             tenant_id=actor.tenant_id,

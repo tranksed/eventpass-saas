@@ -38,6 +38,12 @@ class CreateUserRequest(StrictModel):
     full_name: str = Field(min_length=2, max_length=150)
     password: str = Field(min_length=8, max_length=128)
     role: Role
+    require_email_confirmation: bool = False
+
+
+class ChangePasswordRequest(StrictModel):
+    current_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class EnableMFARequest(StrictModel):
@@ -61,6 +67,7 @@ class UserSummary(BaseModel):
     full_name: str
     role: Role
     mfa_enabled: bool
+    email_verified: bool = True
     is_active: bool
 
 
