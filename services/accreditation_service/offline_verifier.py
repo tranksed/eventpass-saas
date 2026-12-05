@@ -72,7 +72,10 @@ def verify_qr_in_contingency_mode(
     allowed = int(entitlements.get(entitlement_code, 0))
     target_code = entitlement_code
     if allowed <= 0 and entitlement_code == "ENTRY":
-        non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH"}
+        non_entry_exclusions = {
+            "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH",
+            "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
+        }
         eligible_keys = [k for k in entitlements.keys() if k not in non_entry_exclusions]
         for k in eligible_keys:
             k_allowed = int(entitlements.get(k, 0))

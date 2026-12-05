@@ -406,6 +406,9 @@
                           <select id="itemCategory" class="form-select form-select-sm" onchange="autoSuggestInteraction()">
                             <option value="FOTO">📸 Foto</option>
                             <option value="FIRMA">✍️ Firma</option>
+                            <option value="FOTO_FIRMA">📸✍️ Foto + Firma</option>
+                            <option value="VIDEO_SALUDO">🎥 Video / Saludo</option>
+                            <option value="POSTER">🖼️ Póster</option>
                             <option value="MEET_GREET">🤝 Meet & Greet</option>
                             <option value="TALLER">🎓 Taller</option>
                             <option value="VIP_PASS">🌟 Pase VIP</option>
@@ -1676,6 +1679,9 @@
                   <option value="">(Sin categoría / General)</option>
                   <option value="FOTO">📸 Foto</option>
                   <option value="FIRMA">✍️ Firma</option>
+                  <option value="FOTO_FIRMA">📸✍️ Foto + Firma</option>
+                  <option value="VIDEO_SALUDO">🎥 Video / Saludo</option>
+                  <option value="POSTER">🖼️ Póster</option>
                   <option value="MEET_GREET">🤝 Meet & Greet</option>
                   <option value="TALLER">🎓 Taller</option>
                   <option value="VIP_PASS">🌟 Pase VIP</option>
@@ -2154,6 +2160,9 @@
       let catName = "Experiencia con";
       if (cat === "FOTO") { catPrefix = "FOTO"; catName = "Foto con"; }
       else if (cat === "FIRMA") { catPrefix = "FIRMA"; catName = "Firma de Autógrafo -"; }
+      else if (cat === "FOTO_FIRMA") { catPrefix = "FOTO_FIRMA"; catName = "Foto + Firma -"; }
+      else if (cat === "VIDEO_SALUDO") { catPrefix = "VIDEO"; catName = "Video / Saludo -"; }
+      else if (cat === "POSTER") { catPrefix = "POSTER"; catName = "Póster -"; }
       else if (cat === "MEET_GREET") { catPrefix = "MG"; catName = "Meet & Greet -"; }
       else if (cat === "TALLER") { catPrefix = "TALLER"; catName = "Masterclass / Taller -"; }
       else if (cat === "VIP_PASS") { catPrefix = "VIP"; catName = "Pase VIP -"; }

@@ -959,7 +959,10 @@ def create_accreditation_app(
             return requested_code, allowed, used
 
         if requested_code == "ENTRY":
-            non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH"}
+            non_entry_exclusions = {
+                "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH",
+                "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
+            }
             eligible_keys = [k for k in entitlements.keys() if k not in non_entry_exclusions]
             for k in eligible_keys:
                 k_allowed = int(entitlements.get(k, 0))
@@ -1312,7 +1315,10 @@ def create_accreditation_app(
                 if target_code != payload.entitlement_code:
                     redeemed[payload.entitlement_code] = int(redeemed.get(payload.entitlement_code, 0)) + 1
                 if target_code == "ENTRY":
-                    non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY"}
+                    non_entry_exclusions = {
+                        "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY",
+                        "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
+                    }
                     for k in entitlements.keys():
                         if k not in non_entry_exclusions and redeemed.get(k, 0) < entitlements.get(k, 0):
                             redeemed[k] = int(redeemed.get(k, 0)) + 1
@@ -1536,7 +1542,10 @@ def create_accreditation_app(
                     if target_code != scan.entitlement_code:
                         redeemed[scan.entitlement_code] = int(redeemed.get(scan.entitlement_code, 0)) + 1
                     if target_code == "ENTRY":
-                        non_entry_exclusions = {"PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY"}
+                        non_entry_exclusions = {
+                            "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH", "ENTRY",
+                            "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
+                        }
                         for k in entitlements.keys():
                             if k not in non_entry_exclusions and redeemed.get(k, 0) < entitlements.get(k, 0):
                                 redeemed[k] = int(redeemed.get(k, 0)) + 1
