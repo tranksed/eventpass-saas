@@ -307,6 +307,27 @@
               </div>
             </div>
           </div>
+
+          <div class="ep-card p-3 mt-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <div>
+                <h6 class="fw-semibold mb-0"><i class="bi bi-cash-coin text-warning me-2"></i>Cierre de Caja: Tickets Térmicos / Físicos (Emitidos vs Redimidos)</h6>
+                <small class="text-secondary">Solo los tickets físicos redimidos/escaneados en puerta se contabilizan como venta real.</small>
+              </div>
+              <div class="d-flex flex-wrap gap-2 small">
+                <span class="badge text-bg-secondary">Emitidos: <strong id="physRecIssued">0</strong></span>
+                <span class="badge text-bg-success">Redimidos (Pagados): <strong id="physRecRedeemed">0</strong></span>
+                <span class="badge text-bg-dark border border-secondary">Sin usar: <strong id="physRecPending">0</strong></span>
+                <span class="badge text-bg-info text-dark">Recaudado Real: <strong id="physRecRevenue">S/ 0.00</strong></span>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-dark table-sm align-middle mb-0">
+                <thead><tr><th>Lote</th><th>Ítem</th><th>Emitidos</th><th>Redimidos (Canjeados)</th><th>Sobrantes</th><th>Valor Emitido</th><th>Recaudación Real</th></tr></thead>
+                <tbody id="dashPhysicalRecTable"><tr><td colspan="7" class="text-secondary">Sin lotes térmicos emitidos</td></tr></tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <!-- TAB 2: EVENTOS Y CATALOGO -->
@@ -3094,8 +3115,30 @@
         }
 
         document.getElementById("dashItemsTable").innerHTML = reg.items.length
-          ? reg.items.map(i => `<tr><td><span class="badge text-bg-secondary">${EP.escapeHtml(i.code)}</span></td><td class="small">${EP.escapeHtml(i.item_type)}</td><td>S/ ${(i.price_cents / 100).toFixed(2)}</td><td>${i.stock_sold}</td><td>${i.stock_available}</td><td class="text-success fw-semibold">S/ ${(i.revenue_cents / 100).toFixed(2)}</td></tr>`).join("")
+          ? reg.items.map(i => `<tr><td><span class="badge text-bg-secondary">${EP.escapeHtml(i.code)}</span></td><td class="small">${EP.escapeHtml(i.item_type)}</td><td>S/ ${(i.price_cents / 100).toFixed(2)}</td><td>${i.stock_sold}${i.stock_reserved > 0 ? ` <span class="text-warning small" title="Reservados / Térmicos sin redimir">(+${i.stock_reserved} res.)</span>` : ""}</td><td>${i.stock_available}</td><td class="text-success fw-semibold">S/ ${(i.revenue_cents / 100).toFixed(2)}</td></tr>`).join("")
           : `<tr><td colspan="6" class="text-secondary">Sin ítems</td></tr>`;
+
+        const pr = reg.physical_reconciliation || {};
+        if (document.getElementById("physRecIssued")) {
+          document.getElementById("physRecIssued").textContent = String(pr.issued_count || 0);
+          document.getElementById("physRecRedeemed").textContent = String(pr.redeemed_count || 0);
+          document.getElementById("physRecPending").textContent = String(pr.pending_count || 0);
+          document.getElementById("physRecRevenue").textContent = `S/ ${((pr.redeemed_revenue_cents || 0) / 100).toFixed(2)}`;
+          const batches = pr.batches || [];
+          document.getElementById("dashPhysicalRecTable").innerHTML = batches.length
+            ? batches.map(b => `
+              <tr>
+                <td><strong>${EP.escapeHtml(b.batch_name)}</strong></td>
+                <td><span class="badge text-bg-secondary">${EP.escapeHtml(b.item_code)}</span></td>
+                <td>${b.issued_count}</td>
+                <td><span class="badge text-bg-success">${b.redeemed_count}</span></td>
+                <td class="text-secondary">${b.pending_count}</td>
+                <td class="text-secondary">S/ ${(b.issued_value_cents / 100).toFixed(2)}</td>
+                <td class="text-info fw-bold">S/ ${(b.redeemed_revenue_cents / 100).toFixed(2)}</td>
+              </tr>
+            `).join("")
+            : `<tr><td colspan="7" class="text-secondary">Sin lotes térmicos emitidos</td></tr>`;
+        }
 
         document.getElementById("dashPromotersTable").innerHTML = reg.promoters.length
           ? reg.promoters.map(p => `<tr><td><strong>${EP.escapeHtml(p.name)}</strong></td><td><span class="badge text-bg-warning">${EP.escapeHtml(p.code_prefix)}</span></td><td>${p.codes_redeemed} / ${p.codes_total}</td><td>${p.orders_paid}</td><td class="text-info fw-semibold">S/ ${(p.revenue_cents / 100).toFixed(2)}</td></tr>`).join("")

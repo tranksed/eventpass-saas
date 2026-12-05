@@ -595,9 +595,18 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                 assert batch_data["start_sequence"] == 1
                 assert batch_data["end_sequence"] == 5
 
-                # Verify stock deducted
+                # Verify stock reserved (not marked sold until redeemed at door)
                 items_res = await client.get(f"/api/v1/registration/events/{event_id}/items")
-                assert items_res.json()[0]["stock_sold"] == 5
+                assert items_res.json()[0]["stock_sold"] == 0
+                assert items_res.json()[0]["stock_reserved"] == 5
+
+                # Dashboard metrics must NOT count unredeemed physical tickets as paid revenue
+                metrics_res = await client.get(f"/api/v1/registration/events/{event_id}/metrics", headers=headers)
+                assert metrics_res.status_code == 200
+                m_data = metrics_res.json()
+                assert m_data["total_revenue_cents"] == 0
+                assert m_data["physical_reconciliation"]["issued_count"] == 5
+                assert m_data["physical_reconciliation"]["redeemed_count"] == 0
 
                 # 2. List physical ticket batches
                 list_res = await client.get(
@@ -676,6 +685,7 @@ async def test_physical_thermal_ticket_batches(tmp_path: Path, keys_dir: Path):
                 # Check stock returned
                 items_restored = await client.get(f"/api/v1/registration/events/{event_id}/items")
                 assert items_restored.json()[0]["stock_sold"] == 0
+                assert items_restored.json()[0]["stock_reserved"] == 0
 
                 # 5. Backward Compatibility: issue a ticket with ONLY {"GNRALSAB": 1} (legacy format)
                 # and verify that validating with entitlement_code="ENTRY" succeeds seamlessly!

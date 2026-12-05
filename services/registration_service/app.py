@@ -2098,7 +2098,7 @@ def create_registration_app(
                 detail=f"Stock disponible insuficiente ({avail} restantes, solicitados {payload.quantity}).",
             )
 
-        item.stock_sold += payload.quantity
+        item.stock_reserved += payload.quantity
         end_seq = payload.start_sequence + payload.quantity - 1
         batch = PhysicalTicketBatch(
             tenant_id=event.tenant_id,
@@ -2278,7 +2278,7 @@ def create_registration_app(
 
         item = await db.scalar(select(CatalogItem).where(CatalogItem.id == batch.catalog_item_id))
         if item is not None:
-            item.stock_sold = max(0, item.stock_sold - batch.quantity)
+            item.stock_reserved = max(0, item.stock_reserved - batch.quantity)
 
         await db.execute(delete(PhysicalTicket).where(PhysicalTicket.batch_id == batch.id))
         await db.delete(batch)
@@ -2755,15 +2755,23 @@ def create_registration_app(
         guests = (await db.scalars(select(GuestListEntry).where(GuestListEntry.event_id == event.id))).all()
         proms = (await db.scalars(select(Promoter).where(Promoter.event_id == event.id))).all()
         batches = (await db.scalars(select(PhysicalTicketBatch).where(PhysicalTicketBatch.event_id == event.id))).all()
+        ptickets = (await db.scalars(select(PhysicalTicket).where(PhysicalTicket.event_id == event.id))).all() if batches else []
+        scan_status_map = await _fetch_credentials_scan_status(event.id) if ptickets else {}
 
         paid_orders = [o for o in orders if o.status == "PAID"]
         pending_orders = [o for o in orders if o.status == "PENDING"]
         item_by_id = {i.id: i for i in items}
-        physical_revenue_cents = sum(
-            b.quantity * (item_by_id[b.catalog_item_id].price_cents if b.catalog_item_id in item_by_id else 0)
-            for b in batches
-        )
-        revenue_cents = sum(o.total_cents for o in paid_orders) + physical_revenue_cents
+
+        pt_by_batch: dict[str, list[PhysicalTicket]] = defaultdict(list)
+        for pt in ptickets:
+            pt_by_batch[pt.batch_id].append(pt)
+
+        physical_issued_count = 0
+        physical_redeemed_count = 0
+        physical_issued_value_cents = 0
+        physical_redeemed_revenue_cents = 0
+        redeemed_by_item: dict[str, int] = defaultdict(int)
+        batches_reconciliation: list[dict[str, Any]] = []
 
         by_source: dict[str, int] = defaultdict(int)
         by_hour: dict[str, dict[str, int]] = defaultdict(lambda: {"orders": 0, "revenue_cents": 0})
@@ -2773,27 +2781,67 @@ def create_registration_app(
             by_hour[hour_label]["orders"] += 1
             by_hour[hour_label]["revenue_cents"] += o.total_cents
 
+        batches_with_redemptions = 0
         for b in batches:
-            by_source["TAQUILLA_FISICA"] += 1
-            b_total = b.quantity * (item_by_id[b.catalog_item_id].price_cents if b.catalog_item_id in item_by_id else 0)
-            hour_label = _as_utc(b.created_at).strftime("%Y-%m-%d %H:00")
-            by_hour[hour_label]["orders"] += 1
-            by_hour[hour_label]["revenue_cents"] += b_total
+            ci = item_by_id.get(b.catalog_item_id)
+            unit_price = ci.price_cents if ci else 0
+            b_pts = pt_by_batch.get(b.id, [])
+            b_redeemed = sum(
+                1 for pt in b_pts if scan_status_map.get(pt.credential_id or "", {}).get("is_redeemed", False)
+            )
+            b_issued = b.quantity
+            b_issued_val = b_issued * unit_price
+            b_redeemed_rev = b_redeemed * unit_price
 
-        items_breakdown = [
-            {
-                "code": i.code,
-                "name": i.name,
-                "item_type": i.item_type,
-                "price_cents": i.price_cents,
-                "stock_total": i.stock_total,
-                "stock_sold": i.stock_sold,
-                "stock_reserved": i.stock_reserved,
-                "stock_available": max(0, i.stock_total - i.stock_reserved - i.stock_sold),
-                "revenue_cents": i.stock_sold * i.price_cents,
-            }
-            for i in items
-        ]
+            physical_issued_count += b_issued
+            physical_redeemed_count += b_redeemed
+            physical_issued_value_cents += b_issued_val
+            physical_redeemed_revenue_cents += b_redeemed_rev
+            if b.catalog_item_id and b_redeemed > 0:
+                redeemed_by_item[b.catalog_item_id] += b_redeemed
+                batches_with_redemptions += 1
+                by_source["TAQUILLA_FISICA"] += b_redeemed
+                hour_label = _as_utc(b.created_at).strftime("%Y-%m-%d %H:00")
+                by_hour[hour_label]["orders"] += b_redeemed
+                by_hour[hour_label]["revenue_cents"] += b_redeemed_rev
+
+            batches_reconciliation.append(
+                {
+                    "batch_id": b.id,
+                    "batch_name": b.batch_name,
+                    "item_code": ci.code if ci else "-",
+                    "item_name": ci.name if ci else "Entrada Física",
+                    "unit_price_cents": unit_price,
+                    "issued_count": b_issued,
+                    "redeemed_count": b_redeemed,
+                    "pending_count": max(0, b_issued - b_redeemed),
+                    "issued_value_cents": b_issued_val,
+                    "redeemed_revenue_cents": b_redeemed_rev,
+                }
+            )
+
+        revenue_cents = sum(o.total_cents for o in paid_orders) + physical_redeemed_revenue_cents
+
+        items_breakdown = []
+        total_effective_sold = 0
+        for i in items:
+            phys_red = redeemed_by_item.get(i.id, 0)
+            eff_sold = i.stock_sold + phys_red
+            eff_reserved = max(0, i.stock_reserved - phys_red)
+            total_effective_sold += eff_sold
+            items_breakdown.append(
+                {
+                    "code": i.code,
+                    "name": i.name,
+                    "item_type": i.item_type,
+                    "price_cents": i.price_cents,
+                    "stock_total": i.stock_total,
+                    "stock_sold": eff_sold,
+                    "stock_reserved": eff_reserved,
+                    "stock_available": max(0, i.stock_total - eff_reserved - eff_sold),
+                    "revenue_cents": eff_sold * i.price_cents,
+                }
+            )
 
         promoter_stats = []
         for p in proms:
@@ -2815,9 +2863,9 @@ def create_registration_app(
             "event_id": event.id,
             "event_name": event.name,
             "total_revenue_cents": revenue_cents,
-            "orders_paid": len(paid_orders) + len(batches),
+            "orders_paid": len(paid_orders) + batches_with_redemptions,
             "orders_pending": len(pending_orders),
-            "tickets_sold": sum(i.stock_sold for i in items),
+            "tickets_sold": total_effective_sold,
             "tickets_capacity": sum(i.stock_total for i in items),
             "orders_by_source": dict(by_source),
             "sales_timeline": [
@@ -2825,6 +2873,14 @@ def create_registration_app(
                 for k, v in sorted(by_hour.items())
             ],
             "items": items_breakdown,
+            "physical_reconciliation": {
+                "issued_count": physical_issued_count,
+                "redeemed_count": physical_redeemed_count,
+                "pending_count": max(0, physical_issued_count - physical_redeemed_count),
+                "issued_value_cents": physical_issued_value_cents,
+                "redeemed_revenue_cents": physical_redeemed_revenue_cents,
+                "batches": batches_reconciliation,
+            },
             "courtesy_codes": {
                 "total": len(codes),
                 "redeemed": sum(1 for c in codes if c.status == "REDEEMED"),
@@ -3104,25 +3160,25 @@ def create_registration_app(
             ci_name = ci.name if ci else "Entrada General"
             ci_code = ci.code if ci else "TICK"
             ci_price = ci.price_cents if ci else 0
-            b_total_cents = b.quantity * ci_price
 
             ptickets = (await db.scalars(select(PhysicalTicket).where(PhysicalTicket.batch_id == b.id))).all()
             b_scanned_count = sum(
                 1 for pt in ptickets if scan_status_map.get(pt.credential_id, {}).get("is_redeemed", False)
             )
+            b_total_cents = b_scanned_count * ci_price
 
             result.append(
                 {
                     "order_id": f"batch-{b.id}",
                     "batch_id": b.id,
                     "full_name": f"Taquilla: {b.batch_name}",
-                    "email": f"Rollo {b.paper_width}",
+                    "email": f"Rollo {b.paper_width} · {b_scanned_count}/{b.quantity} redimidos",
                     "dni_last4": b.prefix,
                     "items_summary": f"{b.quantity}x {ci_code} ({ci_name}) [{b.prefix}-{b.start_sequence:04d} a {b.prefix}-{b.end_sequence:04d}]",
                     "total_cents": b_total_cents,
                     "payment_method": "TAQUILLA_POS",
                     "source": "TAQUILLA_FISICA",
-                    "status": "PAID",
+                    "status": "PAID" if b_scanned_count > 0 else "ISSUED",
                     "created_at": _as_utc(b.created_at).isoformat(),
                     "paid_at": _as_utc(b.created_at).isoformat(),
                     "is_physical_batch": True,
