@@ -167,6 +167,7 @@ def _item_to_response(i: CatalogItem) -> CatalogItemResponse:
         artist_name=getattr(i, "artist_name", "") or "",
         interaction_type=getattr(i, "interaction_type", "") or "",
         description=getattr(i, "description", "") or "",
+        valid_date=getattr(i, "valid_date", "") or "",
         price_cents=i.price_cents,
         stock_total=i.stock_total,
         stock_sold=i.stock_sold,
@@ -196,6 +197,7 @@ async def _ensure_schema_columns(conn) -> None:
         ("catalog_items", "artist_name", "VARCHAR(120) NOT NULL DEFAULT ''"),
         ("catalog_items", "interaction_type", "VARCHAR(40) NOT NULL DEFAULT ''"),
         ("catalog_items", "description", "VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("catalog_items", "valid_date", "VARCHAR(20) NOT NULL DEFAULT ''"),
         ("courtesy_codes", "expires_at", "TIMESTAMP WITH TIME ZONE" if is_pg else "DATETIME"),
         ("courtesy_codes", "valid_day", "VARCHAR(40) NOT NULL DEFAULT ''"),
         ("promoters", "is_active", "BOOLEAN NOT NULL DEFAULT TRUE" if is_pg else "BOOLEAN NOT NULL DEFAULT 1"),
@@ -744,6 +746,7 @@ def create_registration_app(
             artist_name=payload.artist_name or "",
             interaction_type=payload.interaction_type or "",
             description=payload.description or "",
+            valid_date=(payload.valid_date or "").strip(),
             price_cents=payload.price_cents,
             stock_total=payload.stock_total,
         )
@@ -792,6 +795,8 @@ def create_registration_app(
             item.interaction_type = payload.interaction_type
         if payload.description is not None:
             item.description = payload.description
+        if payload.valid_date is not None:
+            item.valid_date = payload.valid_date.strip()
         if payload.price_cents is not None:
             item.price_cents = payload.price_cents
         if payload.stock_total is not None:
@@ -1077,6 +1082,7 @@ def create_registration_app(
         cat_by_code = {c.code: c for c in catalogs}
 
         entitlements: dict[str, int] = defaultdict(int)
+        item_valid_dates: list[str] = []
         for oi in order_items:
             entitlements[oi.item_code] += oi.quantity
             it = cat_by_code.get(oi.item_code)
@@ -1084,10 +1090,19 @@ def create_registration_app(
                 entitlements["ENTRY"] += oi.quantity
             elif it and it.interaction_type and oi.item_code != it.interaction_type:
                 entitlements[it.interaction_type] += oi.quantity
+            vd = (getattr(it, "valid_date", "") or "").strip() if it else ""
+            if vd:
+                entitlements[f"DAY_{vd}"] = max(entitlements.get(f"DAY_{vd}", 0), oi.quantity)
+                if vd not in item_valid_dates:
+                    item_valid_dates.append(vd)
+
+        if item_valid_dates and not getattr(order, "valid_day_scope", None):
+            order.valid_day_scope = ", ".join(item_valid_dates)[:60]
 
         display_name = pii_crypto.decrypt(participant.full_name_encrypted, aad=event.id)
         credential_id, qr_token = await _issue_participant_qr(
-            event, display_name, participant.dni_last4, participant.id, order.id, dict(entitlements)
+            event, display_name, participant.dni_last4, participant.id, order.id, dict(entitlements),
+            valid_day_scope=getattr(order, "valid_day_scope", None),
         )
 
         order.status = "PAID"
@@ -3164,15 +3179,24 @@ def create_registration_app(
                 order.paid_at = datetime.now(timezone.utc)
                 if not order.credential_id:
                     entitlements = {oi.item_code: oi.quantity for oi in oitems}
+                    item_valid_dates: list[str] = []
                     for oi in oitems:
                         ci = await db.scalar(select(CatalogItem).where(CatalogItem.id == oi.catalog_item_id))
                         if ci and ci.item_type == "ENTRY" and oi.item_code != "ENTRY":
                             entitlements["ENTRY"] = entitlements.get("ENTRY", 0) + oi.quantity
                         elif ci and ci.interaction_type and oi.item_code != ci.interaction_type:
                             entitlements[ci.interaction_type] = entitlements.get(ci.interaction_type, 0) + oi.quantity
+                        vd = (getattr(ci, "valid_date", "") or "").strip() if ci else ""
+                        if vd:
+                            entitlements[f"DAY_{vd}"] = max(entitlements.get(f"DAY_{vd}", 0), oi.quantity)
+                            if vd not in item_valid_dates:
+                                item_valid_dates.append(vd)
+                    if item_valid_dates and not getattr(order, "valid_day_scope", None):
+                        order.valid_day_scope = ", ".join(item_valid_dates)[:60]
                     disp_name = pii_crypto.decrypt(participant.full_name_encrypted, aad=event.id)
                     cid, qr_tok = await _issue_participant_qr(
-                        event, disp_name, participant.dni_last4, participant.id, order.id, entitlements
+                        event, disp_name, participant.dni_last4, participant.id, order.id, entitlements,
+                        valid_day_scope=getattr(order, "valid_day_scope", None),
                     )
                     order.credential_id = cid
                     order.qr_token = qr_tok
@@ -3294,15 +3318,24 @@ def create_registration_app(
 
         if not order.qr_token:
             entitlements = {oi.item_code: oi.quantity for oi in order_items}
+            item_valid_dates: list[str] = []
             for oi in order_items:
                 ci = await db.scalar(select(CatalogItem).where(CatalogItem.id == oi.catalog_item_id))
                 if ci and ci.item_type == "ENTRY" and oi.item_code != "ENTRY":
                     entitlements["ENTRY"] = entitlements.get("ENTRY", 0) + oi.quantity
                 elif ci and ci.interaction_type and oi.item_code != ci.interaction_type:
                     entitlements[ci.interaction_type] = entitlements.get(ci.interaction_type, 0) + oi.quantity
+                vd = (getattr(ci, "valid_date", "") or "").strip() if ci else ""
+                if vd:
+                    entitlements[f"DAY_{vd}"] = max(entitlements.get(f"DAY_{vd}", 0), oi.quantity)
+                    if vd not in item_valid_dates:
+                        item_valid_dates.append(vd)
+            if item_valid_dates and not getattr(order, "valid_day_scope", None):
+                order.valid_day_scope = ", ".join(item_valid_dates)[:60]
             display_name = pii_crypto.decrypt(participant.full_name_encrypted, aad=event.id)
             cid, qr_tok = await _issue_participant_qr(
-                event, display_name, participant.dni_last4, participant.id, order.id, entitlements
+                event, display_name, participant.dni_last4, participant.id, order.id, entitlements,
+                valid_day_scope=getattr(order, "valid_day_scope", None),
             )
             order.credential_id = cid
             order.qr_token = qr_tok

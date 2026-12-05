@@ -963,7 +963,10 @@ def create_accreditation_app(
                 "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH",
                 "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
             }
-            eligible_keys = [k for k in entitlements.keys() if k not in non_entry_exclusions]
+            eligible_keys = [
+                k for k in entitlements.keys()
+                if k not in non_entry_exclusions and not k.startswith("DAY_")
+            ]
             for k in eligible_keys:
                 k_allowed = int(entitlements.get(k, 0))
                 k_used = int(redeemed.get(k, 0))
@@ -1187,11 +1190,21 @@ def create_accreditation_app(
             )
             eff_status = status_label
         else:
-            is_already_redeemed = any(int(v) >= int(entitlements.get(k, 1)) for k, v in redeemed.items() if k in entitlements)
-            can_redeem = (cred.status == "ACTIVE") and not (
-                all(int(redeemed.get(k, 0)) >= int(qty) for k, qty in entitlements.items())
+            day_keys = sorted(k[4:] for k in entitlements if k.startswith("DAY_"))
+            today_iso = _today_iso_in_tz("America/Lima")
+            date_ok = (not day_keys) or (today_iso in day_keys)
+            is_already_redeemed = any(
+                int(v) >= int(entitlements.get(k, 1))
+                for k, v in redeemed.items()
+                if k in entitlements and not k.startswith("DAY_")
             )
-            eff_status = cred.status
+            has_remaining = any(
+                int(redeemed.get(k, 0)) < int(qty)
+                for k, qty in entitlements.items()
+                if not k.startswith("DAY_")
+            )
+            can_redeem = (cred.status == "ACTIVE") and date_ok and has_remaining
+            eff_status = cred.status if date_ok else f"NO VÁLIDO HOY ({today_iso}) · Válido: {', '.join(day_keys)}"
 
         display_short_code = cred.short_code or f"EP-{cred.id[:8].upper()}"
 
@@ -1296,6 +1309,14 @@ def create_accreditation_app(
                     )
                 redeemed[target_code] = int(redeemed.get(target_code, 0)) + 1
             else:
+                day_keys = sorted(k[4:] for k in entitlements if k.startswith("DAY_"))
+                if day_keys:
+                    today_iso = _today_iso_in_tz("America/Lima")
+                    if today_iso not in day_keys:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Entrada válida únicamente para: {', '.join(day_keys)} (hoy es {today_iso}).",
+                        )
                 target_code, allowed, used = _resolve_entitlement_target(
                     entitlements, redeemed, payload.entitlement_code
                 )

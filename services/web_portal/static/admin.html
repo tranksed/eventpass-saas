@@ -419,8 +419,9 @@
                     <div class="col-md-4"><label class="form-label small">Código (MAYÚS)</label><input id="itemCode" class="form-control form-control-sm mono" placeholder="ENTRY / PHOTO" required /></div>
                     <div class="col-md-5"><label class="form-label small">Nombre visible</label><input id="itemName" class="form-control form-control-sm" placeholder="Ej. Entrada General" required /></div>
                     <div class="col-md-3"><label class="form-label small">Precio (centavos, ej. 8000 = S/ 80)</label><input id="itemPrice" type="number" min="0" class="form-control form-control-sm" placeholder="8000" value="5000" required /></div>
-                    <div class="col-md-4"><label class="form-label small">Stock total (cupos)</label><input id="itemStock" type="number" min="1" class="form-control form-control-sm" placeholder="100" value="100" required /></div>
-                    <div class="col-md-8"><label class="form-label small">Descripción opcional</label><input id="itemDescription" class="form-control form-control-sm" placeholder="Detalle (ej. Foto digital impresa + firma en póster)" /></div>
+                    <div class="col-md-3"><label class="form-label small">Stock total (cupos)</label><input id="itemStock" type="number" min="1" class="form-control form-control-sm" placeholder="100" value="100" required /></div>
+                    <div class="col-md-4"><label class="form-label small">Fecha validez (opcional)</label><input id="itemValidDate" type="date" class="form-control form-control-sm" title="Si se define, el QR solo será válido en esa fecha" /></div>
+                    <div class="col-md-5"><label class="form-label small">Descripción opcional</label><input id="itemDescription" class="form-control form-control-sm" placeholder="Detalle (ej. Foto digital impresa + firma en póster)" /></div>
                   </div>
                   <button type="submit" id="btnCreateItem" class="btn btn-success btn-sm mt-3"><i class="bi bi-bag-plus me-1"></i>Publicar Ítem en Taquilla</button>
                   <div id="itemMsg"></div>
@@ -1692,9 +1693,15 @@
               <label class="form-label small">Descripción</label>
               <input id="editItemDescription" class="form-control form-control-sm" placeholder="Detalle (ej. Foto digital impresa + firma en póster)" />
             </div>
-            <div class="mb-2">
-              <label class="form-label small">Stock Total del Ítem *</label>
-              <input id="editItemStockTotal" type="number" min="1" class="form-control form-control-sm" required />
+            <div class="row g-2 mb-2">
+              <div class="col-6">
+                <label class="form-label small">Stock Total del Ítem *</label>
+                <input id="editItemStockTotal" type="number" min="1" class="form-control form-control-sm" required />
+              </div>
+              <div class="col-6">
+                <label class="form-label small">Fecha de Validez (opcional)</label>
+                <input id="editItemValidDate" type="date" class="form-control form-control-sm" />
+              </div>
               <div class="form-text text-secondary small mt-1" id="editItemStockInfo"></div>
             </div>
             <div id="editItemMsg" class="mt-2"></div>
@@ -1703,6 +1710,54 @@
             <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
             <button type="submit" id="btnSubmitEditItem" class="btn btn-warning btn-sm fw-semibold">
               <i class="bi bi-check2-circle me-1"></i>Guardar Cambios
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Duplicar Ítem con Nueva Fecha -->
+  <div class="modal fade" id="modalDuplicateItem" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-info">
+        <div class="modal-header border-secondary-subtle py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-copy text-info me-2"></i>Duplicar Ítem para Otro Día</h6>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <form onsubmit="event.preventDefault(); submitDuplicateItem();">
+          <div class="modal-body">
+            <input type="hidden" id="dupSourceItemId" />
+            <div class="mb-2">
+              <label class="form-label small text-info fw-bold">Nueva Fecha de Validez *</label>
+              <input id="dupItemValidDate" type="date" class="form-control form-control-sm" required onchange="onDupItemDateChange()" />
+            </div>
+            <div class="row g-2 mb-2">
+              <div class="col-5">
+                <label class="form-label small">Nuevo Código (MAYÚS) *</label>
+                <input id="dupItemCode" class="form-control form-control-sm mono" required />
+              </div>
+              <div class="col-7">
+                <label class="form-label small">Nombre Visible *</label>
+                <input id="dupItemName" class="form-control form-control-sm" required />
+              </div>
+            </div>
+            <div class="row g-2 mb-2">
+              <div class="col-6">
+                <label class="form-label small">Precio (Soles)</label>
+                <input id="dupItemPriceSoles" type="number" step="0.01" min="0" class="form-control form-control-sm" required />
+              </div>
+              <div class="col-6">
+                <label class="form-label small">Stock Total *</label>
+                <input id="dupItemStockTotal" type="number" min="1" class="form-control form-control-sm" required />
+              </div>
+            </div>
+            <div id="dupItemMsg" class="mt-2"></div>
+          </div>
+          <div class="modal-footer border-secondary-subtle py-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+            <button type="submit" id="btnSubmitDupItem" class="btn btn-info btn-sm fw-semibold text-dark">
+              <i class="bi bi-copy me-1"></i>Crear Duplicado
             </button>
           </div>
         </form>
@@ -2201,6 +2256,9 @@
           const artistBadge = i.artist_name
             ? `<span class="badge text-bg-info bg-opacity-25 text-info-emphasis me-1"><i class="bi bi-person-star me-1"></i>${EP.escapeHtml(i.artist_name)}</span>`
             : "";
+          const dateBadge = i.valid_date
+            ? `<span class="badge text-bg-dark border border-info text-info me-1"><i class="bi bi-calendar-event me-1"></i>${EP.escapeHtml(i.valid_date)}</span>`
+            : `<span class="badge text-bg-dark border border-secondary text-secondary me-1">Todos los días</span>`;
           const descLine = i.description
             ? `<div class="text-secondary small mt-1" style="font-size:0.75rem;">${EP.escapeHtml(i.description)}</div>`
             : "";
@@ -2210,7 +2268,7 @@
             <td><span class="badge text-bg-secondary mono">${EP.escapeHtml(i.code)}</span></td>
             <td>
               <div class="fw-semibold text-white">${EP.escapeHtml(i.name)}</div>
-              ${artistBadge}${descLine}
+              ${dateBadge}${artistBadge}${descLine}
             </td>
             <td>${typeBadge}</td>
             <td class="text-nowrap">S/ ${(i.price_cents / 100).toFixed(2)}</td>
@@ -2221,6 +2279,7 @@
             </td>
             <td class="d-flex gap-1 flex-wrap">
               <button class="btn btn-outline-warning btn-sm py-0" type="button" onclick="openEditItemModal('${i.id}')" title="Editar Ítem"><i class="bi bi-pencil me-1"></i>Editar</button>
+              <button class="btn btn-outline-info btn-sm py-0" type="button" onclick="openDuplicateItemModal('${i.id}')" title="Duplicar con otra fecha"><i class="bi bi-copy"></i></button>
               <button class="btn btn-outline-danger btn-sm py-0" type="button" onclick="deleteItemFromAdmin('${i.id}')" title="Eliminar Ítem"><i class="bi bi-trash"></i></button>
             </td>
           </tr>`;
@@ -2580,6 +2639,7 @@
       document.getElementById("editItemArtist").value = item.artist_name || "";
       document.getElementById("editItemCategory").value = item.interaction_type || "";
       document.getElementById("editItemDescription").value = item.description || "";
+      document.getElementById("editItemValidDate").value = item.valid_date || "";
       toggleEditItemType();
 
       document.getElementById("editItemPriceSoles").value = (item.price_cents / 100).toFixed(2);
@@ -2625,6 +2685,7 @@
             artist_name: artistName,
             interaction_type: interactionType,
             description: description,
+            valid_date: (document.getElementById("editItemValidDate")?.value || "").trim(),
             price_cents: Math.round(priceSoles * 100),
             stock_total: stockTotal,
           }),
@@ -2637,6 +2698,75 @@
         EP.showMsg("editItemMsg", "err", err.message);
       } finally {
         setBtnLoading("btnSubmitEditItem", false);
+      }
+    }
+
+    function openDuplicateItemModal(itemId) {
+      const item = adminItemsCache[itemId];
+      if (!item) return EP.toast("Ítem no encontrado en caché.", "warn");
+      document.getElementById("dupSourceItemId").value = item.id;
+      let nextDate = "";
+      if (item.valid_date) {
+        const dt = new Date(item.valid_date + "T12:00:00");
+        dt.setDate(dt.getDate() + 1);
+        nextDate = dt.toISOString().slice(0, 10);
+      } else {
+        nextDate = new Date().toISOString().slice(0, 10);
+      }
+      document.getElementById("dupItemValidDate").value = nextDate;
+      document.getElementById("dupItemPriceSoles").value = (item.price_cents / 100).toFixed(2);
+      document.getElementById("dupItemStockTotal").value = item.stock_total;
+      document.getElementById("dupItemMsg").innerHTML = "";
+      onDupItemDateChange();
+      openModal("modalDuplicateItem");
+    }
+
+    function onDupItemDateChange() {
+      const item = adminItemsCache[document.getElementById("dupSourceItemId").value];
+      if (!item) return;
+      const d = (document.getElementById("dupItemValidDate").value || "").trim();
+      const dateCompact = d ? d.replace(/-/g, "") : "DIA2";
+      const baseCode = item.code.replace(/_\d{8}$/, "");
+      document.getElementById("dupItemCode").value = `${baseCode}_${dateCompact}`.slice(0, 40);
+      const baseName = item.name.replace(/\s*\(\d{4}-\d{2}-\d{2}\)$/, "");
+      document.getElementById("dupItemName").value = d ? `${baseName} (${d})`.slice(0, 120) : `${baseName} (Copia)`;
+    }
+
+    async function submitDuplicateItem() {
+      const eid = currentEventId();
+      const item = adminItemsCache[document.getElementById("dupSourceItemId").value];
+      if (!eid || !item) return;
+      const code = document.getElementById("dupItemCode").value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+      const name = document.getElementById("dupItemName").value.trim();
+      const validDate = (document.getElementById("dupItemValidDate").value || "").trim();
+      const priceSoles = parseFloat(document.getElementById("dupItemPriceSoles").value || "0");
+      const stockTotal = parseInt(document.getElementById("dupItemStockTotal").value || "1", 10);
+      if (code.length < 2 || name.length < 2) {
+        return EP.showMsg("dupItemMsg", "err", "Código y nombre obligatorios.");
+      }
+      setBtnLoading("btnSubmitDupItem", true, "Duplicando...");
+      try {
+        const res = await EP.api(`/api/v1/registration/events/${eid}/items`, {
+          method: "POST",
+          body: JSON.stringify({
+            code,
+            name,
+            item_type: item.item_type,
+            artist_name: item.artist_name || "",
+            interaction_type: item.interaction_type || "",
+            description: item.description || "",
+            valid_date: validDate,
+            price_cents: Math.max(0, Math.round(priceSoles * 100)),
+            stock_total: Math.max(1, stockTotal),
+          }),
+        });
+        EP.toast(`Ítem duplicado: '${res.code}' (${validDate || "Sin fecha"}).`);
+        closeModal("modalDuplicateItem");
+        await loadItemsOnly();
+      } catch (err) {
+        EP.showMsg("dupItemMsg", "err", err.message);
+      } finally {
+        setBtnLoading("btnSubmitDupItem", false);
       }
     }
 
@@ -2909,6 +3039,7 @@
             artist_name: artistName,
             interaction_type: interactionType,
             description: description,
+            valid_date: (document.getElementById("itemValidDate")?.value || "").trim(),
             price_cents: Math.max(0, Number(document.getElementById("itemPrice").value || 0)),
             stock_total: Math.max(1, Number(document.getElementById("itemStock").value || 100)),
           }),

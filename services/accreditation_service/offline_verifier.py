@@ -76,7 +76,10 @@ def verify_qr_in_contingency_mode(
             "PHOTO", "SIGNATURE", "STAFF_ACCESS", "MERCH",
             "FOTO", "FIRMA", "FOTO_FIRMA", "VIDEO_SALUDO", "POSTER", "MEET_GREET", "TALLER",
         }
-        eligible_keys = [k for k in entitlements.keys() if k not in non_entry_exclusions]
+        eligible_keys = [
+            k for k in entitlements.keys()
+            if k not in non_entry_exclusions and not k.startswith("DAY_")
+        ]
         for k in eligible_keys:
             k_allowed = int(entitlements.get(k, 0))
             k_already = int((snap.redeemed.get(k, 0) if snap else 0)) + int(

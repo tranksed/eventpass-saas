@@ -76,6 +76,7 @@ class CatalogItem(Base):
     artist_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     interaction_type: Mapped[str] = mapped_column(String(40), default="", nullable=False)
     description: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    valid_date: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     price_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     stock_total: Mapped[int] = mapped_column(Integer, nullable=False)
     stock_reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

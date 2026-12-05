@@ -77,6 +77,7 @@ class CreateCatalogItemRequest(StrictModel):
     artist_name: str = Field(default="", max_length=120)
     interaction_type: str = Field(default="", max_length=40)
     description: str = Field(default="", max_length=255)
+    valid_date: str = Field(default="", max_length=20)
     price_cents: int = Field(ge=0)
     stock_total: int = Field(ge=1, le=1_000_000)
 
@@ -87,6 +88,7 @@ class UpdateCatalogItemRequest(StrictModel):
     artist_name: str | None = Field(default=None, max_length=120)
     interaction_type: str | None = Field(default=None, max_length=40)
     description: str | None = Field(default=None, max_length=255)
+    valid_date: str | None = Field(default=None, max_length=20)
     price_cents: int | None = Field(default=None, ge=0)
     stock_total: int | None = Field(default=None, ge=0, le=1_000_000)
 
@@ -100,6 +102,7 @@ class CatalogItemResponse(BaseModel):
     artist_name: str = ""
     interaction_type: str = ""
     description: str = ""
+    valid_date: str = ""
     price_cents: int
     stock_total: int = 0
     stock_sold: int = 0
