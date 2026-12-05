@@ -925,9 +925,16 @@ async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, k
     headers = {"Authorization": f"Bearer {token}"}
     event_id = "evt-prov-1"
 
+    guests_csv = (
+        f",,EVENTO,\n"
+        f"INVITADO POR,NOMBRE,APELLIDO PATERNO,DNI,{today_iso}\n"
+        f"GERENCIA,Lucia,Mendoza,55443322,X\n"
+    )
+
     class _FakeResp:
-        status_code = 200
-        content = sample_csv.encode("utf-8")
+        def __init__(self, payload_bytes: bytes):
+            self.status_code = 200
+            self.content = payload_bytes
 
     class _FakeAsyncClient:
         def __init__(self, *args, **kwargs):
@@ -937,7 +944,9 @@ async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, k
         async def __aexit__(self, *args):
             return False
         async def get(self, url, headers=None):
-            return _FakeResp()
+            if "gid=999888" in url:
+                return _FakeResp(guests_csv.encode("utf-8"))
+            return _FakeResp(sample_csv.encode("utf-8"))
 
     import httpx
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
@@ -1024,6 +1033,47 @@ async def test_provider_google_sheets_sync_and_date_validation(tmp_path: Path, k
                 headers=headers,
             )
             assert ck2.status_code == 403
+
+            # Sync second tab (INVITADOS, gid=999888) in the same Google Sheet
+            sync_guests = await client.post(
+                f"/api/v1/accreditation/events/{event_id}/providers/sync",
+                json={
+                    "sheet_url": "https://docs.google.com/spreadsheets/d/14HHNnqRRdL8LPMIMt34XTLZH0leyf83KxFLxM3LVDOk/edit?gid=999888#gid=999888",
+                    "timezone_name": "America/Lima",
+                    "strict_date_check": True,
+                    "allow_reentry_same_day": False,
+                    "category": "INVITADOS",
+                },
+                headers=headers,
+            )
+            assert sync_guests.status_code == 200, sync_guests.text
+            assert sync_guests.json()["category"] == "INVITADOS"
+            assert sync_guests.json()["created"] == 1
+            assert sync_guests.json()["deactivated"] == 0
+
+            # Unified list shows 3 records (2 PROVEEDORES + 1 INVITADOS)
+            all_res = await client.get(f"/api/v1/accreditation/events/{event_id}/providers", headers=headers)
+            assert all_res.status_code == 200
+            all_rows = all_res.json()
+            assert len(all_rows) == 3
+            assert sum(1 for r in all_rows if r["sheet_category"] == "PROVEEDORES") == 2
+            assert sum(1 for r in all_rows if r["sheet_category"] == "INVITADOS") == 1
+
+            # Filtered list ?category=INVITADOS returns only guests
+            g_res = await client.get(
+                f"/api/v1/accreditation/events/{event_id}/providers?category=INVITADOS",
+                headers=headers,
+            )
+            assert g_res.status_code == 200
+            assert len(g_res.json()) == 1
+            assert g_res.json()[0]["full_name"] == "Lucia Mendoza"
+            assert g_res.json()[0]["sheet_category"] == "INVITADOS"
+
+            # Config preserves both sheet URLs
+            cfg_res = await client.get(f"/api/v1/accreditation/events/{event_id}/providers/config", headers=headers)
+            assert cfg_res.status_code == 200
+            assert cfg_res.json()["gid"] == "1608565486"
+            assert cfg_res.json()["guests_gid"] == "999888"
 
 
 @pytest.mark.asyncio

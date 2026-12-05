@@ -89,24 +89,39 @@ def _as_utc(dt: datetime) -> datetime:
 
 async def _ensure_accreditation_schema_columns(conn: AsyncConnection) -> None:
     is_pg = conn.dialect.name == "postgresql"
-    try:
-        if is_pg:
-            await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN IF NOT EXISTS invite_token_encrypted VARCHAR(512)"))
-            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS short_code VARCHAR(24)"))
-            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS dni_blind_index VARCHAR(64)"))
-            await conn.execute(text("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS valid_day_scope VARCHAR(160)"))
-            await conn.execute(text("ALTER TABLE credentials ALTER COLUMN valid_day_scope TYPE VARCHAR(160)"))
-        else:
+    pg_stmts = [
+        "ALTER TABLE accredited_companies ADD COLUMN IF NOT EXISTS invite_token_encrypted VARCHAR(512)",
+        "ALTER TABLE credentials ADD COLUMN IF NOT EXISTS short_code VARCHAR(24)",
+        "ALTER TABLE credentials ADD COLUMN IF NOT EXISTS dni_blind_index VARCHAR(64)",
+        "ALTER TABLE credentials ADD COLUMN IF NOT EXISTS valid_day_scope VARCHAR(160)",
+        "ALTER TABLE credentials ALTER COLUMN valid_day_scope TYPE VARCHAR(160)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_sheet_url TEXT",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_sheet_id VARCHAR(120)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_gid VARCHAR(40)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_last_synced_at TIMESTAMPTZ",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_last_sync_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN IF NOT EXISTS guests_last_sync_summary TEXT",
+        "ALTER TABLE provider_accreditations ADD COLUMN IF NOT EXISTS sheet_category VARCHAR(32) NOT NULL DEFAULT 'PROVEEDORES'",
+    ]
+    sqlite_stmts = [
+        "ALTER TABLE accredited_companies ADD COLUMN invite_token_encrypted VARCHAR(512)",
+        "ALTER TABLE credentials ADD COLUMN short_code VARCHAR(24)",
+        "ALTER TABLE credentials ADD COLUMN dni_blind_index VARCHAR(64)",
+        "ALTER TABLE credentials ADD COLUMN valid_day_scope VARCHAR(60)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_sheet_url TEXT",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_sheet_id VARCHAR(120)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_gid VARCHAR(40)",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_last_synced_at DATETIME",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_last_sync_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE provider_sheet_configs ADD COLUMN guests_last_sync_summary TEXT",
+        "ALTER TABLE provider_accreditations ADD COLUMN sheet_category VARCHAR(32) NOT NULL DEFAULT 'PROVEEDORES'",
+    ]
+    for stmt in (pg_stmts if is_pg else sqlite_stmts):
+        try:
             async with conn.begin_nested():
-                await conn.execute(text("ALTER TABLE accredited_companies ADD COLUMN invite_token_encrypted VARCHAR(512)"))
-            async with conn.begin_nested():
-                await conn.execute(text("ALTER TABLE credentials ADD COLUMN short_code VARCHAR(24)"))
-            async with conn.begin_nested():
-                await conn.execute(text("ALTER TABLE credentials ADD COLUMN dni_blind_index VARCHAR(64)"))
-            async with conn.begin_nested():
-                await conn.execute(text("ALTER TABLE credentials ADD COLUMN valid_day_scope VARCHAR(60)"))
-    except Exception:
-        pass
+                await conn.execute(text(stmt))
+        except Exception:
+            pass
 
 
 SHORT_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -227,8 +242,8 @@ def _format_provider_day_scope(authorized_dates: list[str], authorized_phases: d
     return summary[:155]
 
 
-def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
-    """Parse the Google Sheets CSV export for Production & Providers into normalized records."""
+def _parse_provider_sheet_csv(csv_text: str, category: str = "PROVEEDORES") -> list[dict]:
+    """Parse the Google Sheets CSV export for Production/Providers or Invitados into normalized records."""
     rows = list(csv.reader(io.StringIO(csv_text)))
     if not rows:
         return []
@@ -255,9 +270,9 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
                 return i
         return None
 
-    col_loc = _find_col(("UBICACIÓN", "UBICACION", "AREA", "ÁREA"))
-    col_comp = _find_col(("EMPRESA", "PROVEEDOR", "MARCA", "STAND"))
-    col_resp = _find_col(("RESPONSABLE", "ENCARGADO", "CONTACTO"))
+    col_loc = _find_col(("UBICACIÓN", "UBICACION", "AREA", "ÁREA", "ZONA"))
+    col_comp = _find_col(("EMPRESA", "PROVEEDOR", "MARCA", "STAND", "CATEGORÍA", "CATEGORIA", "TIPO", "ORGANIZACION", "ORGANIZACIÓN"))
+    col_resp = _find_col(("RESPONSABLE", "ENCARGADO", "CONTACTO", "INVITADO POR", "ANFITRION", "ANFITRIÓN"))
     col_first = _find_col(("NOMBRE", "NOMBRES"))
     col_pat = _find_col(("APELLIDO PATERNO", "PATERNO"))
     col_mat = _find_col(("APELLIDO MATERNO", "MATERNO"))
@@ -280,6 +295,7 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
     if not date_cols:
         raise ValueError("No se encontraron columnas de fechas válidas (ej. '3 dic 2026', '03/12/2026') en la hoja.")
 
+    default_company = "INVITADO" if category == "INVITADOS" else "PROVEEDOR"
     valid_marks = {"X", "SI", "SÍ", "1", "TRUE", "OK", "✓", "✔"}
     records_by_dni: dict[str, dict] = {}
     for row in rows[header_idx + 1 :]:
@@ -299,7 +315,7 @@ def _parse_provider_sheet_csv(csv_text: str) -> list[dict]:
         else:
             norm_dni = raw_dni
 
-        company = (row[col_comp] if col_comp is not None and col_comp < len(row) else "").strip() or "PROVEEDOR"
+        company = (row[col_comp] if col_comp is not None and col_comp < len(row) else "").strip() or default_company
         location_area = (row[col_loc] if col_loc is not None and col_loc < len(row) else "").strip() or None
         responsible = (row[col_resp] if col_resp is not None and col_resp < len(row) else "").strip() or None
 
@@ -1819,8 +1835,28 @@ def create_accreditation_app(
         await db.execute(delete(AccreditedCompany).where(AccreditedCompany.event_id == event_id))
 
     # ------------------------------------------------------------------
-    # Proveedores & Producción (Google Sheets Sync & Date-Based Entry)
+    # Proveedores, Producción & Invitados (Google Sheets Sync & Date-Based Entry)
     # ------------------------------------------------------------------
+    def _serialize_provider_sheet_config(cfg_row: ProviderSheetConfig) -> ProviderSheetConfigResponse:
+        return ProviderSheetConfigResponse(
+            event_id=cfg_row.event_id,
+            sheet_url=cfg_row.sheet_url or "",
+            sheet_id=cfg_row.sheet_id or "",
+            gid=cfg_row.gid or "0",
+            timezone_name=cfg_row.timezone_name,
+            strict_date_check=cfg_row.strict_date_check,
+            allow_reentry_same_day=cfg_row.allow_reentry_same_day,
+            last_synced_at=cfg_row.last_synced_at,
+            last_sync_count=cfg_row.last_sync_count,
+            last_sync_summary=json.loads(cfg_row.last_sync_summary) if cfg_row.last_sync_summary else None,
+            guests_sheet_url=cfg_row.guests_sheet_url,
+            guests_sheet_id=cfg_row.guests_sheet_id,
+            guests_gid=cfg_row.guests_gid,
+            guests_last_synced_at=cfg_row.guests_last_synced_at,
+            guests_last_sync_count=cfg_row.guests_last_sync_count or 0,
+            guests_last_sync_summary=json.loads(cfg_row.guests_last_sync_summary) if cfg_row.guests_last_sync_summary else None,
+        )
+
     @app.get(
         "/api/v1/accreditation/events/{event_id}/providers/config",
         response_model=ProviderSheetConfigResponse | None,
@@ -1836,18 +1872,7 @@ def create_accreditation_app(
         cfg_row = await db.scalar(q.limit(1))
         if not cfg_row:
             return None
-        return ProviderSheetConfigResponse(
-            event_id=cfg_row.event_id,
-            sheet_url=cfg_row.sheet_url,
-            sheet_id=cfg_row.sheet_id,
-            gid=cfg_row.gid,
-            timezone_name=cfg_row.timezone_name,
-            strict_date_check=cfg_row.strict_date_check,
-            allow_reentry_same_day=cfg_row.allow_reentry_same_day,
-            last_synced_at=cfg_row.last_synced_at,
-            last_sync_count=cfg_row.last_sync_count,
-            last_sync_summary=json.loads(cfg_row.last_sync_summary) if cfg_row.last_sync_summary else None,
-        )
+        return _serialize_provider_sheet_config(cfg_row)
 
     @app.put(
         "/api/v1/accreditation/events/{event_id}/providers/config",
@@ -1864,6 +1889,7 @@ def create_accreditation_app(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+        category = (payload.category or "PROVEEDORES").upper()
         cfg_row = await db.scalar(
             select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
         )
@@ -1871,9 +1897,12 @@ def create_accreditation_app(
             cfg_row = ProviderSheetConfig(
                 tenant_id=actor.tenant_id,
                 event_id=event_id,
-                sheet_url=payload.sheet_url.strip(),
-                sheet_id=sheet_id,
-                gid=gid,
+                sheet_url=payload.sheet_url.strip() if category == "PROVEEDORES" else "",
+                sheet_id=sheet_id if category == "PROVEEDORES" else "",
+                gid=gid if category == "PROVEEDORES" else "0",
+                guests_sheet_url=payload.sheet_url.strip() if category == "INVITADOS" else None,
+                guests_sheet_id=sheet_id if category == "INVITADOS" else None,
+                guests_gid=gid if category == "INVITADOS" else None,
                 timezone_name=payload.timezone_name.strip() or "America/Lima",
                 strict_date_check=payload.strict_date_check,
                 allow_reentry_same_day=payload.allow_reentry_same_day,
@@ -1882,36 +1911,35 @@ def create_accreditation_app(
         else:
             if actor.role != Role.SUPERADMIN and cfg_row.tenant_id != actor.tenant_id:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No autorizado para este evento.")
-            cfg_row.sheet_url = payload.sheet_url.strip()
-            cfg_row.sheet_id = sheet_id
-            cfg_row.gid = gid
+            if category == "INVITADOS":
+                cfg_row.guests_sheet_url = payload.sheet_url.strip()
+                cfg_row.guests_sheet_id = sheet_id
+                cfg_row.guests_gid = gid
+            else:
+                cfg_row.sheet_url = payload.sheet_url.strip()
+                cfg_row.sheet_id = sheet_id
+                cfg_row.gid = gid
             cfg_row.timezone_name = payload.timezone_name.strip() or "America/Lima"
             cfg_row.strict_date_check = payload.strict_date_check
             cfg_row.allow_reentry_same_day = payload.allow_reentry_same_day
 
         await db.commit()
         await db.refresh(cfg_row)
-        return ProviderSheetConfigResponse(
-            event_id=cfg_row.event_id,
-            sheet_url=cfg_row.sheet_url,
-            sheet_id=cfg_row.sheet_id,
-            gid=cfg_row.gid,
-            timezone_name=cfg_row.timezone_name,
-            strict_date_check=cfg_row.strict_date_check,
-            allow_reentry_same_day=cfg_row.allow_reentry_same_day,
-            last_synced_at=cfg_row.last_synced_at,
-            last_sync_count=cfg_row.last_sync_count,
-            last_sync_summary=json.loads(cfg_row.last_sync_summary) if cfg_row.last_sync_summary else None,
-        )
+        return _serialize_provider_sheet_config(cfg_row)
 
     @app.post("/api/v1/accreditation/events/{event_id}/providers/sync")
     async def sync_providers_from_google_sheets(
         event_id: str,
         payload: ProviderSheetConfigRequest | None = None,
+        category: str | None = None,
         actor: CurrentActor = Depends(require_admin_or_supervisor),
         db: AsyncSession = Depends(get_db),
     ) -> dict[str, Any]:
-        """Fetch live Google Sheets CSV and sync Production/Provider credentials with date-based access."""
+        """Fetch live Google Sheets CSV and sync Production/Provider or Invitados credentials with date-based access."""
+        eff_category = ((payload.category if payload else None) or category or "PROVEEDORES").upper()
+        if eff_category not in ("PROVEEDORES", "INVITADOS"):
+            eff_category = "PROVEEDORES"
+
         cfg_row = await db.scalar(
             select(ProviderSheetConfig).where(ProviderSheetConfig.event_id == event_id).limit(1)
         )
@@ -1924,9 +1952,12 @@ def create_accreditation_app(
                 cfg_row = ProviderSheetConfig(
                     tenant_id=actor.tenant_id,
                     event_id=event_id,
-                    sheet_url=payload.sheet_url.strip(),
-                    sheet_id=sheet_id,
-                    gid=gid,
+                    sheet_url=payload.sheet_url.strip() if eff_category == "PROVEEDORES" else "",
+                    sheet_id=sheet_id if eff_category == "PROVEEDORES" else "",
+                    gid=gid if eff_category == "PROVEEDORES" else "0",
+                    guests_sheet_url=payload.sheet_url.strip() if eff_category == "INVITADOS" else None,
+                    guests_sheet_id=sheet_id if eff_category == "INVITADOS" else None,
+                    guests_gid=gid if eff_category == "INVITADOS" else None,
                     timezone_name=payload.timezone_name.strip() or "America/Lima",
                     strict_date_check=payload.strict_date_check,
                     allow_reentry_same_day=payload.allow_reentry_same_day,
@@ -1935,9 +1966,14 @@ def create_accreditation_app(
             else:
                 if actor.role != Role.SUPERADMIN and cfg_row.tenant_id != actor.tenant_id:
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No autorizado para este evento.")
-                cfg_row.sheet_url = payload.sheet_url.strip()
-                cfg_row.sheet_id = sheet_id
-                cfg_row.gid = gid
+                if eff_category == "INVITADOS":
+                    cfg_row.guests_sheet_url = payload.sheet_url.strip()
+                    cfg_row.guests_sheet_id = sheet_id
+                    cfg_row.guests_gid = gid
+                else:
+                    cfg_row.sheet_url = payload.sheet_url.strip()
+                    cfg_row.sheet_id = sheet_id
+                    cfg_row.gid = gid
                 cfg_row.timezone_name = payload.timezone_name.strip() or "America/Lima"
                 cfg_row.strict_date_check = payload.strict_date_check
                 cfg_row.allow_reentry_same_day = payload.allow_reentry_same_day
@@ -1948,7 +1984,15 @@ def create_accreditation_app(
                 detail="Primero guarda o envía el enlace de Google Sheets para este evento.",
             )
 
-        export_url = f"https://docs.google.com/spreadsheets/d/{cfg_row.sheet_id}/export?format=csv&gid={cfg_row.gid}"
+        target_sheet_id = cfg_row.guests_sheet_id if eff_category == "INVITADOS" else cfg_row.sheet_id
+        target_gid = (cfg_row.guests_gid or "0") if eff_category == "INVITADOS" else (cfg_row.gid or "0")
+        if not target_sheet_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Primero guarda el enlace de Google Sheets para {eff_category}.",
+            )
+
+        export_url = f"https://docs.google.com/spreadsheets/d/{target_sheet_id}/export?format=csv&gid={target_gid}"
         import httpx
         try:
             async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
@@ -1971,11 +2015,11 @@ def create_accreditation_app(
             )
 
         try:
-            records = _parse_provider_sheet_csv(resp.content.decode("utf-8", errors="replace"))
+            records = _parse_provider_sheet_csv(resp.content.decode("utf-8", errors="replace"), category=eff_category)
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"{exc} (Pestaña consultada: gid={cfg_row.gid}. Si tu hoja tiene varias pestañas, pega el enlace completo con '#gid=...' de la pestaña correcta.)",
+                detail=f"{exc} (Pestaña consultada: gid={target_gid}. Si tu hoja tiene varias pestañas, pega el enlace completo con '#gid=...' de la pestaña correcta.)",
             ) from exc
 
         eff_tenant_id = cfg_row.tenant_id
@@ -2020,6 +2064,7 @@ def create_accreditation_app(
                     paternal_surname=rec["paternal_surname"][:120],
                     maternal_surname=rec["maternal_surname"][:120],
                     full_name=rec["full_name"][:240],
+                    sheet_category=eff_category,
                     company_name=rec["company_name"][:160],
                     location_area=rec["location_area"][:120] if rec["location_area"] else None,
                     responsible_name=rec["responsible_name"][:120] if rec["responsible_name"] else None,
@@ -2033,7 +2078,7 @@ def create_accreditation_app(
                 await db.flush()
 
                 cid = str(uuid.uuid4())
-                short_code = _generate_short_code("PRV")
+                short_code = _generate_short_code("INV" if eff_category == "INVITADOS" else "PRV")
                 qr_token = sign_qr_credential(
                     qr_priv_key,
                     cred_id=cid,
@@ -2071,6 +2116,7 @@ def create_accreditation_app(
                 prov.paternal_surname = rec["paternal_surname"][:120]
                 prov.maternal_surname = rec["maternal_surname"][:120]
                 prov.full_name = rec["full_name"][:240]
+                prov.sheet_category = eff_category
                 prov.company_name = rec["company_name"][:160]
                 prov.location_area = rec["location_area"][:120] if rec["location_area"] else None
                 prov.responsible_name = rec["responsible_name"][:120] if rec["responsible_name"] else None
@@ -2090,9 +2136,10 @@ def create_accreditation_app(
                         cred.status = "ACTIVE" if has_dates else "REVOKED"
                 updated_count += 1
 
-        # Deactivate providers removed from the Google Sheet
+        # Deactivate records of this same sheet_category removed from this Google Sheet tab
         for dni_idx, prov in by_dni_idx.items():
-            if dni_idx not in seen_dni_indices and prov.is_active:
+            prov_cat = (getattr(prov, "sheet_category", "PROVEEDORES") or "PROVEEDORES").upper()
+            if prov_cat == eff_category and dni_idx not in seen_dni_indices and prov.is_active:
                 prov.is_active = False
                 prov.synced_at = now
                 if prov.credential_id:
@@ -2102,14 +2149,20 @@ def create_accreditation_app(
                 deactivated_count += 1
 
         summary = {
+            "category": eff_category,
             "total_parsed": len(records),
             "created": created_count,
             "updated": updated_count,
             "deactivated": deactivated_count,
         }
-        cfg_row.last_synced_at = now
-        cfg_row.last_sync_count = len(records)
-        cfg_row.last_sync_summary = json.dumps(summary)
+        if eff_category == "INVITADOS":
+            cfg_row.guests_last_synced_at = now
+            cfg_row.guests_last_sync_count = len(records)
+            cfg_row.guests_last_sync_summary = json.dumps(summary)
+        else:
+            cfg_row.last_synced_at = now
+            cfg_row.last_sync_count = len(records)
+            cfg_row.last_sync_summary = json.dumps(summary)
         await db.commit()
 
         await audit.record(
@@ -2132,6 +2185,7 @@ def create_accreditation_app(
         event_id: str,
         search: str | None = None,
         date_filter: str | None = None,
+        category: str | None = None,
         actor: CurrentActor = Depends(require_admin_or_supervisor),
         db: AsyncSession = Depends(get_db),
     ) -> list[ProviderAccreditationItem]:
@@ -2145,6 +2199,8 @@ def create_accreditation_app(
         q = select(ProviderAccreditation).where(ProviderAccreditation.event_id == event_id)
         if actor.role != Role.SUPERADMIN:
             q = q.where(ProviderAccreditation.tenant_id == actor.tenant_id)
+        if category and category.upper() in ("PROVEEDORES", "INVITADOS"):
+            q = q.where(ProviderAccreditation.sheet_category == category.upper())
         provs = list(await db.scalars(q.order_by(ProviderAccreditation.company_name.asc(), ProviderAccreditation.full_name.asc())))
 
         cred_ids = [p.credential_id for p in provs if p.credential_id]
@@ -2160,8 +2216,9 @@ def create_accreditation_app(
             auth_phases: dict[str, str] = json.loads(p.authorized_phases_json or "{}")
             if date_filter and date_filter not in auth_dates:
                 continue
+            p_cat = (getattr(p, "sheet_category", "PROVEEDORES") or "PROVEEDORES").upper()
             if needle:
-                hay = f"{p.full_name} {p.company_name} {p.dni_last4} {p.responsible_name or ''} {p.location_area or ''}".lower()
+                hay = f"{p.full_name} {p.company_name} {p.dni_last4} {p_cat} {p.responsible_name or ''} {p.location_area or ''}".lower()
                 if needle not in hay:
                     continue
 
@@ -2176,6 +2233,7 @@ def create_accreditation_app(
                     paternal_surname=p.paternal_surname,
                     maternal_surname=p.maternal_surname,
                     dni_last4=p.dni_last4,
+                    sheet_category=p_cat,
                     company_name=p.company_name,
                     location_area=p.location_area,
                     responsible_name=p.responsible_name,
@@ -2212,6 +2270,8 @@ def create_accreditation_app(
             q = q.where(ProviderAccreditation.tenant_id == actor.tenant_id)
         if payload.provider_id:
             q = q.where(ProviderAccreditation.id == payload.provider_id)
+        if payload.category and payload.category.upper() in ("PROVEEDORES", "INVITADOS"):
+            q = q.where(ProviderAccreditation.sheet_category == payload.category.upper())
         provs = list(await db.scalars(q))
 
         cred_ids = [p.credential_id for p in provs if p.credential_id]

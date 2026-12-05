@@ -221,7 +221,7 @@
               <i class="bi bi-building-check text-primary"></i> 8. Acreditaciones Staff
             </button>
             <button type="button" class="ep-nav-btn" data-tab="providers" onclick="switchTab('providers', this)">
-              <i class="bi bi-tools text-warning"></i> 8B. Proveedores & Producción
+              <i class="bi bi-tools text-warning"></i> 8B. Proveedores & Invitados
             </button>
             <button type="button" class="ep-nav-btn" data-tab="team" onclick="switchTab('team', this)">
               <i class="bi bi-shield-lock text-danger"></i> 9. Equipo, Auditoría y Reclamos
@@ -846,23 +846,45 @@
           </div>
         </section>
 
-        <!-- TAB 8B: PROVEEDORES & PRODUCCION (GOOGLE SHEETS) -->
+        <!-- TAB 8B: PROVEEDORES, PRODUCCION & INVITADOS (GOOGLE SHEETS) -->
         <section id="tab-providers" class="ep-tab d-none">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <div>
-              <h2 class="h4 fw-bold mb-0"><i class="bi bi-tools text-warning me-2"></i>Proveedores & Producción (Google Sheets Sync)</h2>
-              <small class="text-secondary">Sincroniza personal de montaje, escenario, stands y desmontaje por DNI y fechas habilitadas (módulo separado de Sponsors/Staff).</small>
+              <h2 class="h4 fw-bold mb-0"><i class="bi bi-tools text-warning me-2"></i>Proveedores, Producción & Invitados (Google Sheets Sync)</h2>
+              <small class="text-secondary">Sincroniza distintas pestañas del mismo Google Sheets (Proveedores/Producción e Invitados) diferenciadas por etiqueta y control de acceso por fecha.</small>
             </div>
             <button class="btn btn-outline-light btn-sm" onclick="loadProvidersModule()"><i class="bi bi-arrow-clockwise"></i> Actualizar</button>
+          </div>
+
+          <!-- Sub-menú de hojas / categorías -->
+          <div class="btn-group btn-group-sm mb-3 flex-wrap" role="group" aria-label="Submenú Google Sheets">
+            <button type="button" class="btn btn-warning fw-bold" id="provSubBtn-PROVEEDORES" onclick="switchProviderSubTab('PROVEEDORES')">
+              <i class="bi bi-tools me-1"></i>Proveedores & Producción
+            </button>
+            <button type="button" class="btn btn-outline-info fw-bold" id="provSubBtn-INVITADOS" onclick="switchProviderSubTab('INVITADOS')">
+              <i class="bi bi-person-badge me-1"></i>Acreditación Invitados (Otra Pestaña)
+            </button>
+            <button type="button" class="btn btn-outline-light" id="provSubBtn-ALL" onclick="switchProviderSubTab('ALL')">
+              <i class="bi bi-layers me-1"></i>Ver Todo Unificado
+            </button>
           </div>
 
           <div class="row g-3 mb-3">
             <div class="col-lg-7">
               <div class="ep-card p-3 h-100">
-                <h5 class="h6 fw-bold mb-3"><i class="bi bi-file-earmark-spreadsheet text-success me-1"></i>Conexión con Google Sheets</h5>
-                <div class="mb-2">
-                  <label class="form-label small">Enlace de Google Sheets (debe estar como "Cualquier persona con el enlace → Lector")</label>
-                  <input id="provSheetUrl" class="form-control form-control-sm mono" placeholder="https://docs.google.com/spreadsheets/d/.../edit?gid=..." />
+                <div id="provConfigPanel-PROVEEDORES">
+                  <h5 class="h6 fw-bold mb-3"><i class="bi bi-file-earmark-spreadsheet text-warning me-1"></i>Hoja 1: Proveedores & Producción</h5>
+                  <div class="mb-2">
+                    <label class="form-label small">Enlace de Google Sheets — Pestaña Proveedores/Producción (con <code class="text-info">#gid=...</code>, lector público)</label>
+                    <input id="provSheetUrl" class="form-control form-control-sm mono" placeholder="https://docs.google.com/spreadsheets/d/.../edit?gid=0#gid=0" />
+                  </div>
+                </div>
+                <div id="provConfigPanel-INVITADOS" class="d-none">
+                  <h5 class="h6 fw-bold mb-3"><i class="bi bi-file-earmark-spreadsheet text-info me-1"></i>Hoja 2: Acreditación Invitados (Otra Pestaña del Google Sheets)</h5>
+                  <div class="mb-2">
+                    <label class="form-label small">Enlace de Google Sheets — Pestaña Invitados (copia el enlace con el <code class="text-info">#gid=...</code> de la pestaña Invitados)</label>
+                    <input id="guestsSheetUrl" class="form-control form-control-sm mono" placeholder="https://docs.google.com/spreadsheets/d/.../edit?gid=123456#gid=123456" />
+                  </div>
                 </div>
                 <div class="row g-2 mb-3">
                   <div class="col-md-4">
@@ -883,8 +905,11 @@
                   </div>
                 </div>
                 <div class="d-flex flex-wrap gap-2">
-                  <button class="btn btn-warning btn-sm fw-bold" id="btnSyncProviders" onclick="syncProvidersSheet()">
-                    <i class="bi bi-cloud-arrow-down-fill me-1"></i>Guardar y Sincronizar Ahora
+                  <button class="btn btn-warning btn-sm fw-bold" id="btnSyncProviders" onclick="syncProvidersSheet('PROVEEDORES')">
+                    <i class="bi bi-cloud-arrow-down-fill me-1"></i>Sincronizar Proveedores & Prod.
+                  </button>
+                  <button class="btn btn-info btn-sm fw-bold text-dark" id="btnSyncGuests" onclick="syncProvidersSheet('INVITADOS')">
+                    <i class="bi bi-cloud-arrow-down-fill me-1"></i>Sincronizar Invitados
                   </button>
                 </div>
                 <div id="provSyncMsg" class="mt-2"></div>
@@ -895,22 +920,28 @@
               <div class="ep-card p-3 h-100">
                 <h5 class="h6 fw-bold mb-3"><i class="bi bi-calendar-check text-info me-1"></i>Control & Restablecimiento por Fecha</h5>
                 <div class="row g-2 text-center mb-3">
-                  <div class="col-4">
+                  <div class="col-3">
                     <div class="p-2 rounded bg-dark border border-secondary">
-                      <div class="h5 fw-bold text-white mb-0" id="provStatTotal">0</div>
-                      <small class="text-secondary">Proveedores</small>
+                      <div class="h5 fw-bold text-warning mb-0" id="provStatTotal">0</div>
+                      <small class="text-secondary" style="font-size:0.7rem;">Proveedores</small>
                     </div>
                   </div>
-                  <div class="col-4">
+                  <div class="col-3">
+                    <div class="p-2 rounded bg-dark border border-secondary">
+                      <div class="h5 fw-bold text-info mb-0" id="provStatGuests">0</div>
+                      <small class="text-secondary" style="font-size:0.7rem;">Invitados</small>
+                    </div>
+                  </div>
+                  <div class="col-3">
                     <div class="p-2 rounded bg-dark border border-secondary">
                       <div class="h5 fw-bold text-success mb-0" id="provStatToday">0</div>
-                      <small class="text-secondary">Ingresaron Hoy</small>
+                      <small class="text-secondary" style="font-size:0.7rem;">Ingresaron</small>
                     </div>
                   </div>
-                  <div class="col-4">
+                  <div class="col-3">
                     <div class="p-2 rounded bg-dark border border-secondary">
-                      <div class="h5 fw-bold text-warning mb-0" id="provStatActive">0</div>
-                      <small class="text-secondary">Habilitados</small>
+                      <div class="h5 fw-bold text-white mb-0" id="provStatActive">0</div>
+                      <small class="text-secondary" style="font-size:0.7rem;">Habilitados</small>
                     </div>
                   </div>
                 </div>
@@ -922,15 +953,21 @@
                   </button>
                 </div>
                 <small class="text-secondary d-block" id="provLastSyncInfo">Sin sincronización registrada aún.</small>
+                <small class="text-info d-block mt-1" id="guestsLastSyncInfo"></small>
               </div>
             </div>
           </div>
 
           <div class="ep-card p-3">
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-              <h5 class="h6 fw-bold mb-0">Padrón de Proveedores & Producción Sincronizado</h5>
+              <h5 class="h6 fw-bold mb-0">Padrón Unificado Sincronizado (Etiquetado por Hoja)</h5>
               <div class="d-flex flex-wrap gap-2 w-100 w-md-auto">
-                <input id="provSearchInput" class="form-control form-control-sm flex-grow-1" style="min-width:180px; max-width:260px;" placeholder="Buscar nombre, DNI o empresa..." oninput="filterProvidersTable()" />
+                <input id="provSearchInput" class="form-control form-control-sm flex-grow-1" style="min-width:180px; max-width:240px;" placeholder="Buscar nombre, DNI o empresa..." oninput="filterProvidersTable()" />
+                <select id="provCategoryFilter" class="form-select form-select-sm" style="min-width:140px; max-width:190px;" onchange="filterProvidersTable()">
+                  <option value="">Todas las hojas</option>
+                  <option value="PROVEEDORES">Solo Proveedores / Prod.</option>
+                  <option value="INVITADOS">Solo Invitados</option>
+                </select>
                 <select id="provDateFilter" class="form-select form-select-sm" style="min-width:140px; max-width:190px;" onchange="loadProvidersList()">
                   <option value="">Todas las fechas</option>
                 </select>
@@ -940,6 +977,7 @@
               <table class="table table-dark table-sm align-middle mb-0">
                 <thead>
                   <tr>
+                    <th>Hoja / Etiqueta</th>
                     <th>Nombre Completo</th>
                     <th>DNI / Doc</th>
                     <th>Empresa / Área</th>
@@ -949,7 +987,7 @@
                   </tr>
                 </thead>
                 <tbody id="providersTableBody">
-                  <tr><td colspan="6" class="text-secondary">Sin proveedores sincronizados. Pega el enlace de Google Sheets y presiona Sincronizar.</td></tr>
+                  <tr><td colspan="7" class="text-secondary">Sin registros sincronizados. Pega el enlace de Google Sheets y presiona Sincronizar.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -3805,9 +3843,40 @@
     }
 
     // ------------------------------------------------------------------
-    // Proveedores & Producción (Google Sheets Sync)
+    // ------------------------------------------------------------------
+    // Proveedores, Producción & Invitados (Google Sheets Sync)
     // ------------------------------------------------------------------
     let cachedProviders = [];
+    let activeProviderSubTab = "PROVEEDORES";
+
+    function switchProviderSubTab(subTab) {
+      activeProviderSubTab = subTab;
+      const pProv = document.getElementById("provConfigPanel-PROVEEDORES");
+      const pGuest = document.getElementById("provConfigPanel-INVITADOS");
+      if (pProv && pGuest) {
+        pProv.classList.toggle("d-none", subTab === "INVITADOS");
+        pGuest.classList.toggle("d-none", subTab !== "INVITADOS");
+      }
+      ["PROVEEDORES", "INVITADOS", "ALL"].forEach(k => {
+        const b = document.getElementById(`provSubBtn-${k}`);
+        if (!b) return;
+        b.classList.remove("btn-warning", "btn-info", "btn-light", "btn-outline-info", "btn-outline-warning", "btn-outline-light", "text-dark");
+        if (k === subTab) {
+          if (k === "PROVEEDORES") b.classList.add("btn-warning", "text-dark");
+          else if (k === "INVITADOS") b.classList.add("btn-info", "text-dark");
+          else b.classList.add("btn-light", "text-dark");
+        } else {
+          if (k === "PROVEEDORES") b.classList.add("btn-outline-warning");
+          else if (k === "INVITADOS") b.classList.add("btn-outline-info");
+          else b.classList.add("btn-outline-light");
+        }
+      });
+      const catSel = document.getElementById("provCategoryFilter");
+      if (catSel) {
+        catSel.value = subTab === "ALL" ? "" : subTab;
+      }
+      filterProvidersTable();
+    }
 
     async function loadProvidersModule() {
       const eid = currentEventId();
@@ -3820,26 +3889,34 @@
         const cfg = await EP.api(`/api/v1/accreditation/events/${eid}/providers/config`);
         if (cfg) {
           document.getElementById("provSheetUrl").value = cfg.sheet_url || "";
+          document.getElementById("guestsSheetUrl").value = cfg.guests_sheet_url || "";
           document.getElementById("provTz").value = cfg.timezone_name || "America/Lima";
           document.getElementById("provStrictDate").checked = cfg.strict_date_check !== false;
           document.getElementById("provAllowReentry").checked = !!cfg.allow_reentry_same_day;
           if (cfg.last_synced_at) {
             const sum = cfg.last_sync_summary || {};
             document.getElementById("provLastSyncInfo").textContent =
-              `Última sincronización: ${EP.formatDateTime(cfg.last_synced_at)} · ${cfg.last_sync_count} registros (${sum.created || 0} nuevos, ${sum.updated || 0} actualizados, ${sum.deactivated || 0} desactivados).`;
+              `Proveedores/Prod: ${EP.formatDateTime(cfg.last_synced_at)} · ${cfg.last_sync_count} reg. (${sum.created || 0} nuevos, ${sum.updated || 0} act., ${sum.deactivated || 0} bajas).`;
+          }
+          if (cfg.guests_last_synced_at) {
+            const gsum = cfg.guests_last_sync_summary || {};
+            document.getElementById("guestsLastSyncInfo").textContent =
+              `Invitados: ${EP.formatDateTime(cfg.guests_last_synced_at)} · ${cfg.guests_last_sync_count || 0} reg. (${gsum.created || 0} nuevos, ${gsum.updated || 0} act., ${gsum.deactivated || 0} bajas).`;
           }
         }
       } catch {}
       await loadProvidersList();
     }
 
-    async function syncProvidersSheet() {
+    async function syncProvidersSheet(category = "PROVEEDORES") {
       const eid = currentEventId();
       if (!eid) return EP.showMsg("provSyncMsg", "err", "Selecciona un evento primero.");
-      const url = document.getElementById("provSheetUrl").value.trim();
-      if (!url) return EP.showMsg("provSyncMsg", "err", "Ingresa el enlace de Google Sheets.");
+      const isGuests = category === "INVITADOS";
+      const url = document.getElementById(isGuests ? "guestsSheetUrl" : "provSheetUrl").value.trim();
+      if (!url) return EP.showMsg("provSyncMsg", "err", `Ingresa el enlace de Google Sheets de ${isGuests ? "Invitados" : "Proveedores & Producción"}.`);
 
-      const btn = document.getElementById("btnSyncProviders");
+      const btn = document.getElementById(isGuests ? "btnSyncGuests" : "btnSyncProviders");
+      const origHtml = btn.innerHTML;
       btn.disabled = true;
       btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Sincronizando...`;
       try {
@@ -3850,19 +3927,20 @@
             timezone_name: document.getElementById("provTz").value.trim() || "America/Lima",
             strict_date_check: document.getElementById("provStrictDate").checked,
             allow_reentry_same_day: document.getElementById("provAllowReentry").checked,
+            category,
           }),
         });
         EP.showMsg(
           "provSyncMsg",
           "ok",
-          `Sincronizado: ${res.total_parsed} proveedores leídos (${res.created} nuevos, ${res.updated} actualizados, ${res.deactivated} desactivados).`
+          `[${category}] Sincronizado: ${res.total_parsed} leídos (${res.created} nuevos, ${res.updated} actualizados, ${res.deactivated} desactivados).`
         );
         await loadProvidersModule();
       } catch (e) {
         EP.showMsg("provSyncMsg", "err", e.message);
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `<i class="bi bi-cloud-arrow-down-fill me-1"></i>Guardar y Sincronizar Ahora`;
+        btn.innerHTML = origHtml;
       }
     }
 
@@ -3888,33 +3966,45 @@
           });
         }
 
-        document.getElementById("provStatTotal").textContent = cachedProviders.length;
+        document.getElementById("provStatTotal").textContent = cachedProviders.filter(p => (p.sheet_category || "PROVEEDORES") === "PROVEEDORES").length;
+        document.getElementById("provStatGuests").textContent = cachedProviders.filter(p => p.sheet_category === "INVITADOS").length;
         document.getElementById("provStatActive").textContent = cachedProviders.filter(p => p.is_active).length;
         document.getElementById("provStatToday").textContent = cachedProviders.filter(p => p.checked_in_today).length;
         filterProvidersTable();
       } catch (e) {
         document.getElementById("providersTableBody").innerHTML =
-          `<tr><td colspan="6" class="text-danger">${EP.escapeHtml(e.message)}</td></tr>`;
+          `<tr><td colspan="7" class="text-danger">${EP.escapeHtml(e.message)}</td></tr>`;
       }
     }
 
     function filterProvidersTable() {
       const needle = (document.getElementById("provSearchInput").value || "").trim().toLowerCase();
-      const filtered = needle
-        ? cachedProviders.filter(p =>
-            `${p.full_name} ${p.company_name} ${p.dni_last4} ${p.responsible_name || ""} ${p.location_area || ""}`
-              .toLowerCase()
-              .includes(needle)
-          )
-        : cachedProviders;
+      const catFilter = (document.getElementById("provCategoryFilter")?.value || "").trim().toUpperCase();
+      let filtered = cachedProviders;
+      if (catFilter) {
+        filtered = filtered.filter(p => (p.sheet_category || "PROVEEDORES").toUpperCase() === catFilter);
+      }
+      if (needle) {
+        filtered = filtered.filter(p =>
+          `${p.full_name} ${p.company_name} ${p.dni_last4} ${p.sheet_category || ""} ${p.responsible_name || ""} ${p.location_area || ""}`
+            .toLowerCase()
+            .includes(needle)
+        );
+      }
 
       const tbody = document.getElementById("providersTableBody");
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="6" class="text-secondary">Sin registros que coincidan.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="text-secondary">Sin registros que coincidan.</td></tr>`;
         return;
       }
-      tbody.innerHTML = filtered.slice(0, 300).map(p => `
+      tbody.innerHTML = filtered.slice(0, 300).map(p => {
+        const cat = (p.sheet_category || "PROVEEDORES").toUpperCase();
+        const catBadge = cat === "INVITADOS"
+          ? `<span class="badge text-bg-info text-dark">INVITADOS</span>`
+          : `<span class="badge text-bg-warning text-dark">PROVEEDORES / PROD</span>`;
+        return `
         <tr>
+          <td>${catBadge}</td>
           <td>
             <div class="fw-bold">${EP.escapeHtml(p.full_name)}</div>
             <div class="small text-secondary">${p.responsible_name ? `Resp: ${EP.escapeHtml(p.responsible_name)}` : ""}</div>
@@ -3940,7 +4030,8 @@
               : `-`}
           </td>
         </tr>
-      `).join("");
+      `;
+      }).join("");
     }
 
     async function resetProvidersByDate(providerId = null) {

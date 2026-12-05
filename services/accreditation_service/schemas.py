@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -177,24 +178,32 @@ class ProviderSheetConfigRequest(BaseModel):
     timezone_name: str = Field(default="America/Lima", min_length=3, max_length=64)
     strict_date_check: bool = True
     allow_reentry_same_day: bool = False
+    category: str = Field(default="PROVEEDORES", pattern="^(PROVEEDORES|INVITADOS)$")
 
 
 class ProviderSheetConfigResponse(BaseModel):
     event_id: str
-    sheet_url: str
-    sheet_id: str
-    gid: str
+    sheet_url: str = ""
+    sheet_id: str = ""
+    gid: str = "0"
     timezone_name: str
     strict_date_check: bool
     allow_reentry_same_day: bool
     last_synced_at: datetime | None = None
     last_sync_count: int = 0
     last_sync_summary: dict[str, Any] | None = None
+    guests_sheet_url: str | None = None
+    guests_sheet_id: str | None = None
+    guests_gid: str | None = None
+    guests_last_synced_at: datetime | None = None
+    guests_last_sync_count: int = 0
+    guests_last_sync_summary: dict[str, Any] | None = None
 
 
 class ProviderResetDatesRequest(BaseModel):
     target_date: str | None = Field(default=None, max_length=20)
     provider_id: str | None = Field(default=None, max_length=36)
+    category: str | None = Field(default=None, max_length=32)
 
 
 class ProviderAccreditationItem(BaseModel):
@@ -204,6 +213,7 @@ class ProviderAccreditationItem(BaseModel):
     paternal_surname: str
     maternal_surname: str
     dni_last4: str
+    sheet_category: str = "PROVEEDORES"
     company_name: str
     location_area: str | None = None
     responsible_name: str | None = None
