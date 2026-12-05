@@ -12,8 +12,9 @@ class AuthSettings(BaseServiceSettings):
 
     service_name: str = "auth-service"
     database_url: str = Field(default="sqlite+aiosqlite:///./data/auth_db.sqlite3")
-    access_token_ttl_minutes: int = Field(default=15)
-    refresh_token_ttl_minutes: int = Field(default=60 * 24 * 7)
+    access_token_ttl_minutes: int = Field(default=60)
+    refresh_token_ttl_minutes: int = Field(default=60 * 24)  # 24 hours per day
+    max_concurrent_devices: int = Field(default=3)
     max_failed_login_attempts: int = Field(default=5)
     lockout_minutes: int = Field(default=15)
     superadmin_email: str = Field(default="superadmin@eventpass.pe")

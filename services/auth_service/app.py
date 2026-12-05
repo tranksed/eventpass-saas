@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.auth_service.config import AuthSettings
-from services.auth_service.models import PlatformDomainConfig, RefreshToken, Tenant, User
+from services.auth_service.models import LoginLog, PlatformDomainConfig, RefreshToken, Tenant, User
 from services.auth_service.schemas import (
     ChangePasswordRequest,
     CheckDnsRequest,
@@ -80,6 +80,21 @@ def _resolve_public_base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
+def _extract_client_ip(request: Request) -> str:
+    """Extract client IP behind reverse proxy (X-Forwarded-For -> X-Real-IP -> socket)."""
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first_ip = xff.split(",")[0].strip()
+        if first_ip:
+            return first_ip[:64]
+    xri = (request.headers.get("x-real-ip") or "").strip()
+    if xri:
+        return xri[:64]
+    if request.client and request.client.host:
+        return request.client.host[:64]
+    return "unknown"
+
+
 def create_auth_app(
     settings: AuthSettings | None = None,
     audit_client: AuditClient | None = None,
@@ -132,6 +147,8 @@ def create_auth_app(
             ("tenants", "custom_domain", "VARCHAR(255)"),
             ("users", "email_verified", "BOOLEAN NOT NULL DEFAULT TRUE" if is_pg else "BOOLEAN NOT NULL DEFAULT 1"),
             ("users", "verification_token_hash", "VARCHAR(64)"),
+            ("refresh_tokens", "ip_address", "VARCHAR(64)"),
+            ("refresh_tokens", "user_agent", "VARCHAR(255)"),
         ]
         for table, col, col_def in alter_columns:
             try:
@@ -294,6 +311,9 @@ def create_auth_app(
         db: AsyncSession,
         user: User,
         device_id: str | None = None,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+        expires_at_override: datetime | None = None,
     ) -> TokenResponse:
         access_token, _ = issue_jwt(
             jwt_priv_key,
@@ -305,13 +325,18 @@ def create_auth_app(
             extra_claims={"device_id": device_id} if device_id else None,
         )
         raw_refresh = generate_secure_token(32)
+        expires_at = expires_at_override or (
+            datetime.now(timezone.utc) + timedelta(minutes=cfg.refresh_token_ttl_minutes)
+        )
         db.add(
             RefreshToken(
                 user_id=user.id,
                 tenant_id=user.tenant_id,
                 token_hash=hash_opaque_token(raw_refresh),
                 device_id=device_id,
-                expires_at=datetime.now(timezone.utc) + timedelta(minutes=cfg.refresh_token_ttl_minutes),
+                ip_address=ip_address,
+                user_agent=user_agent[:255] if user_agent else None,
+                expires_at=expires_at,
             )
         )
         await db.commit()
@@ -390,7 +415,11 @@ def create_auth_app(
         )
 
     @app.post("/api/v1/auth/login", response_model=TokenResponse)
-    async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenResponse:
+    async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)) -> TokenResponse:
+        client_ip = _extract_client_ip(request)
+        ua = (request.headers.get("user-agent") or "")[:255] or None
+        device_id = (payload.device_id or "").strip() or f"web-{client_ip}"
+
         tenant = await db.scalar(
             select(Tenant).where(Tenant.slug == payload.tenant_slug, Tenant.is_active.is_(True))
         )
@@ -403,6 +432,20 @@ def create_auth_app(
         if user is None or not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials.")
         if not getattr(user, "email_verified", True):
+            db.add(
+                LoginLog(
+                    tenant_id=tenant.id,
+                    user_id=user.id,
+                    email=user.email,
+                    full_name=user.full_name,
+                    role=user.role,
+                    device_id=device_id,
+                    ip_address=client_ip,
+                    user_agent=ua or "",
+                    outcome="UNVERIFIED",
+                )
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Debes confirmar tu correo electrónico antes de iniciar sesión. Revisa tu bandeja de entrada.",
@@ -421,6 +464,19 @@ def create_auth_app(
             if user.failed_attempts >= cfg.max_failed_login_attempts:
                 user.locked_until = now + timedelta(minutes=cfg.lockout_minutes)
                 user.failed_attempts = 0
+            db.add(
+                LoginLog(
+                    tenant_id=tenant.id,
+                    user_id=user.id,
+                    email=user.email,
+                    full_name=user.full_name,
+                    role=user.role,
+                    device_id=device_id,
+                    ip_address=client_ip,
+                    user_agent=ua or "",
+                    outcome="FAILED_PASSWORD",
+                )
+            )
             await db.commit()
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials.")
 
@@ -431,9 +487,76 @@ def create_auth_app(
             if not pyotp.TOTP(totp_secret).verify(payload.mfa_code, valid_window=1):
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid MFA code.")
 
+        is_device_limited = user.role not in (Role.ADMIN.value, Role.SUPERADMIN.value)
+        if is_device_limited:
+            active_tokens = (
+                await db.scalars(
+                    select(RefreshToken).where(
+                        RefreshToken.user_id == user.id,
+                        RefreshToken.revoked_at.is_(None),
+                        RefreshToken.expires_at > now,
+                    )
+                )
+            ).all()
+            other_devices = {
+                (t.device_id or t.id) for t in active_tokens if (t.device_id or t.id) != device_id
+            }
+            if len(other_devices) >= cfg.max_concurrent_devices:
+                db.add(
+                    LoginLog(
+                        tenant_id=tenant.id,
+                        user_id=user.id,
+                        email=user.email,
+                        full_name=user.full_name,
+                        role=user.role,
+                        device_id=device_id,
+                        ip_address=client_ip,
+                        user_agent=ua or "",
+                        outcome="BLOCKED_DEVICE_LIMIT",
+                    )
+                )
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"Límite máximo de {cfg.max_concurrent_devices} equipos simultáneos alcanzado "
+                        "para esta cuenta. Cierra sesión en otro dispositivo o solicita al administrador desconectarlo."
+                    ),
+                )
+
+        # Rotate any existing active session for this same device_id
+        await db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.device_id == device_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+
         user.failed_attempts = 0
         user.locked_until = None
-        tokens = await _issue_session_tokens(db, user, device_id=payload.device_id)
+        db.add(
+            LoginLog(
+                tenant_id=tenant.id,
+                user_id=user.id,
+                email=user.email,
+                full_name=user.full_name,
+                role=user.role,
+                device_id=device_id,
+                ip_address=client_ip,
+                user_agent=ua or "",
+                outcome="SUCCESS",
+            )
+        )
+        tokens = await _issue_session_tokens(
+            db,
+            user,
+            device_id=device_id,
+            ip_address=client_ip,
+            user_agent=ua,
+        )
         await audit.record(
             tenant_id=tenant.id,
             service=cfg.service_name,
@@ -442,12 +565,12 @@ def create_auth_app(
             actor_role=user.role,
             resource_type="user",
             resource_id=user.id,
-            metadata={"device_id": payload.device_id or "web"},
+            metadata={"device_id": device_id, "ip_address": client_ip},
         )
         return tokens
 
     @app.post("/api/v1/auth/refresh", response_model=TokenResponse)
-    async def refresh_session(payload: RefreshRequest, db: AsyncSession = Depends(get_db)) -> TokenResponse:
+    async def refresh_session(payload: RefreshRequest, request: Request, db: AsyncSession = Depends(get_db)) -> TokenResponse:
         token_hash = hash_opaque_token(payload.refresh_token)
         stored = await db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
         if stored is None:
@@ -475,8 +598,111 @@ def create_auth_app(
         if user is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive.")
 
+        client_ip = _extract_client_ip(request)
+        ua = (request.headers.get("user-agent") or "")[:255] or None
         stored.revoked_at = now
-        return await _issue_session_tokens(db, user, device_id=payload.device_id or stored.device_id)
+        return await _issue_session_tokens(
+            db,
+            user,
+            device_id=payload.device_id or stored.device_id,
+            ip_address=client_ip,
+            user_agent=ua,
+            expires_at_override=expires_at,
+        )
+
+    @app.post("/api/v1/auth/logout")
+    async def logout_session(payload: RefreshRequest, db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+        token_hash = hash_opaque_token(payload.refresh_token)
+        stored = await db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        if stored is not None and stored.revoked_at is None:
+            stored.revoked_at = datetime.now(timezone.utc)
+            await db.commit()
+        return {"status": "logged_out"}
+
+    @app.get("/api/v1/auth/login-monitor")
+    async def get_login_monitor(
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, list[dict]]:
+        now = datetime.now(timezone.utc)
+        sessions_rows = (
+            await db.execute(
+                select(RefreshToken, User.email, User.full_name, User.role)
+                .join(User, User.id == RefreshToken.user_id)
+                .where(
+                    RefreshToken.tenant_id == actor.tenant_id,
+                    RefreshToken.revoked_at.is_(None),
+                    RefreshToken.expires_at > now,
+                )
+                .order_by(RefreshToken.created_at.desc())
+            )
+        ).all()
+
+        active_sessions = [
+            {
+                "id": rt.id,
+                "user_id": rt.user_id,
+                "email": email,
+                "full_name": full_name,
+                "role": role,
+                "device_id": rt.device_id or "web",
+                "ip_address": rt.ip_address or "-",
+                "user_agent": rt.user_agent or "-",
+                "created_at": rt.created_at.isoformat() if rt.created_at else None,
+                "expires_at": rt.expires_at.isoformat() if rt.expires_at else None,
+            }
+            for rt, email, full_name, role in sessions_rows
+        ]
+
+        logs_rows = (
+            await db.scalars(
+                select(LoginLog)
+                .where(LoginLog.tenant_id == actor.tenant_id)
+                .order_by(LoginLog.created_at.desc())
+                .limit(100)
+            )
+        ).all()
+
+        recent_logins = [
+            {
+                "id": lg.id,
+                "user_id": lg.user_id,
+                "email": lg.email,
+                "full_name": lg.full_name,
+                "role": lg.role,
+                "device_id": lg.device_id or "-",
+                "ip_address": lg.ip_address,
+                "user_agent": lg.user_agent or "-",
+                "status": lg.outcome,
+                "outcome": lg.outcome,
+                "created_at": lg.created_at.isoformat() if lg.created_at else None,
+            }
+            for lg in logs_rows
+        ]
+
+        return {
+            "active_sessions": active_sessions,
+            "recent_logins": recent_logins,
+        }
+
+    @app.delete("/api/v1/auth/sessions/{session_id}")
+    async def revoke_device_session(
+        session_id: str,
+        actor: CurrentActor = Depends(require_admin),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, str]:
+        stored = await db.scalar(
+            select(RefreshToken).where(
+                RefreshToken.id == session_id,
+                RefreshToken.tenant_id == actor.tenant_id,
+            )
+        )
+        if stored is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
+        if stored.revoked_at is None:
+            stored.revoked_at = datetime.now(timezone.utc)
+            await db.commit()
+        return {"status": "revoked", "session_id": session_id}
 
     @app.post("/api/v1/auth/mfa/setup")
     async def setup_mfa(

@@ -68,9 +68,30 @@ class RefreshToken(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     device_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LoginLog(Base):
+    """Per-tenant login attempt & IP monitoring log."""
+
+    __tablename__ = "login_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(150), default="", nullable=False)
+    role: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    device_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    user_agent: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    outcome: Mapped[str] = mapped_column(String(40), nullable=False)  # SUCCESS | BLOCKED_DEVICE_LIMIT | FAILED_PASSWORD | UNVERIFIED
+    detail: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
 
 
 class PlatformDomainConfig(Base):

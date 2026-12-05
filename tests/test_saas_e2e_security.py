@@ -1045,3 +1045,145 @@ async def test_superadmin_platform_control_and_impersonation(saas_cluster):
     sa_tenants_after = await auth.get("/api/v1/auth/superadmin/tenants", headers=_bearer(sa_token))
     assert not any(t["id"] == tenant_id for t in sa_tenants_after.json())
 
+
+@pytest.mark.asyncio
+async def test_device_limit_24h_session_and_ip_login_monitor(saas_cluster):
+    auth = saas_cluster["auth"]
+
+    # 1. Register tenant + admin
+    reg_res = await auth.post(
+        "/api/v1/auth/tenants/register",
+        json={
+            "company_name": "Device Guard Org",
+            "company_slug": "device-guard-org",
+            "admin_email": "admin@deviceguard.pe",
+            "admin_full_name": "Admin Guard",
+            "admin_password": "StrongPassword123!",
+        },
+    )
+    assert reg_res.status_code == 201, reg_res.text
+    admin_token = reg_res.json()["tokens"]["access_token"]
+
+    # 2. Create a VALIDATOR user
+    val_res = await auth.post(
+        "/api/v1/auth/users",
+        headers=_bearer(admin_token),
+        json={
+            "email": "validador@deviceguard.pe",
+            "full_name": "Validador Puerta",
+            "password": "ValPassword123!",
+            "role": "VALIDATOR",
+            "require_email_confirmation": False,
+        },
+    )
+    assert val_res.status_code == 201, val_res.text
+
+    # 3. Log in from 3 distinct devices with different IPs
+    val_tokens = {}
+    for idx in (1, 2, 3):
+        r = await auth.post(
+            "/api/v1/auth/login",
+            headers={"X-Forwarded-For": f"200.10.20.{idx}"},
+            json={
+                "tenant_slug": "device-guard-org",
+                "email": "validador@deviceguard.pe",
+                "password": "ValPassword123!",
+                "device_id": f"dev-{idx}",
+            },
+        )
+        assert r.status_code == 200, r.text
+        val_tokens[f"dev-{idx}"] = r.json()
+
+    # 4. Re-login on dev-1 should rotate cleanly without exceeding limit
+    r_same = await auth.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "200.10.20.1"},
+        json={
+            "tenant_slug": "device-guard-org",
+            "email": "validador@deviceguard.pe",
+            "password": "ValPassword123!",
+            "device_id": "dev-1",
+        },
+    )
+    assert r_same.status_code == 200, r_same.text
+    val_tokens["dev-1"] = r_same.json()
+
+    # 5. 4th device is blocked with 403
+    r4 = await auth.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "200.10.20.4"},
+        json={
+            "tenant_slug": "device-guard-org",
+            "email": "validador@deviceguard.pe",
+            "password": "ValPassword123!",
+            "device_id": "dev-4",
+        },
+    )
+    assert r4.status_code == 403, r4.text
+
+    # 6. Check login-monitor before & after refresh (24h expires_at preserved)
+    mon_before = await auth.get("/api/v1/auth/login-monitor", headers=_bearer(admin_token))
+    assert mon_before.status_code == 200, mon_before.text
+    data_before = mon_before.json()
+    dev2_before = next(s for s in data_before["active_sessions"] if s["device_id"] == "dev-2")
+    assert dev2_before["ip_address"] == "200.10.20.2"
+    assert any(
+        lg["status"] == "BLOCKED_DEVICE_LIMIT" and lg["ip_address"] == "200.10.20.4"
+        for lg in data_before["recent_logins"]
+    )
+
+    ref_res = await auth.post(
+        "/api/v1/auth/refresh",
+        headers={"X-Forwarded-For": "200.10.20.22"},
+        json={"refresh_token": val_tokens["dev-2"]["refresh_token"], "device_id": "dev-2"},
+    )
+    assert ref_res.status_code == 200, ref_res.text
+
+    mon_after = await auth.get("/api/v1/auth/login-monitor", headers=_bearer(admin_token))
+    assert mon_after.status_code == 200
+    dev2_after = next(s for s in mon_after.json()["active_sessions"] if s["device_id"] == "dev-2")
+    assert dev2_after["ip_address"] == "200.10.20.22"
+    assert dev2_after["expires_at"] == dev2_before["expires_at"]
+
+    # 7. Admin disconnects dev-3 remotely -> dev-4 can now log in
+    dev3_sess = next(s for s in mon_after.json()["active_sessions"] if s["device_id"] == "dev-3")
+    del_sess = await auth.delete(
+        f"/api/v1/auth/sessions/{dev3_sess['id']}",
+        headers=_bearer(admin_token),
+    )
+    assert del_sess.status_code == 200, del_sess.text
+
+    r4_ok = await auth.post(
+        "/api/v1/auth/login",
+        headers={"X-Forwarded-For": "200.10.20.4"},
+        json={
+            "tenant_slug": "device-guard-org",
+            "email": "validador@deviceguard.pe",
+            "password": "ValPassword123!",
+            "device_id": "dev-4",
+        },
+    )
+    assert r4_ok.status_code == 200, r4_ok.text
+    dev4_refresh = r4_ok.json()["refresh_token"]
+
+    # 8. ADMIN is exempt from the 3-device limit
+    for idx in (1, 2, 3, 4):
+        ra = await auth.post(
+            "/api/v1/auth/login",
+            headers={"X-Forwarded-For": f"190.5.5.{idx}"},
+            json={
+                "tenant_slug": "device-guard-org",
+                "email": "admin@deviceguard.pe",
+                "password": "StrongPassword123!",
+                "device_id": f"adm-{idx}",
+            },
+        )
+        assert ra.status_code == 200, ra.text
+
+    # 9. Logout revokes refresh token immediately
+    lo = await auth.post("/api/v1/auth/logout", json={"refresh_token": dev4_refresh, "device_id": "dev-4"})
+    assert lo.status_code == 200
+    ref_revoked = await auth.post("/api/v1/auth/refresh", json={"refresh_token": dev4_refresh, "device_id": "dev-4"})
+    assert ref_revoked.status_code == 401
+
+

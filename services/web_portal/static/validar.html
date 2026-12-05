@@ -271,12 +271,12 @@
           tenant_slug: slug,
           email: document.getElementById("valEmail").value.trim(),
           password: document.getElementById("valPass").value,
-          device_id: "PUERTA_WEB_01",
+          device_id: EP.getDeviceId(),
         };
         const mfa = document.getElementById("valMfa").value.trim();
         if (mfa) body.mfa_code = mfa;
         const res = await EP.api("/api/v1/auth/login", { method: "POST", auth: false, body: JSON.stringify(body) });
-        EP.saveSession(res.access_token, res.role, res.tenant_id, slug);
+        EP.saveSession(res.access_token, res.role, res.tenant_id, slug, res.refresh_token);
         refreshUI();
       } catch (e) { EP.showMsg("valLoginMsg", "err", e.message); }
     }

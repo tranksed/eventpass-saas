@@ -999,6 +999,37 @@
 
           <div class="ep-card p-3 mb-3">
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <div>
+                <h5 class="h6 fw-bold mb-0"><i class="bi bi-laptop text-success me-2"></i>Sesiones Activas (Máx. 3 Equipos / 24h) y Monitoreo de Logins por IP</h5>
+                <small class="text-secondary">Las cuentas de Supervisor y Validador mantienen sesión por 24h en hasta 3 equipos simultáneos (Admin sin límite).</small>
+              </div>
+              <button class="btn btn-outline-success btn-sm" onclick="loadLoginMonitor()"><i class="bi bi-arrow-clockwise me-1"></i>Actualizar Sesiones / IPs</button>
+            </div>
+            <div id="loginMonitorMsg"></div>
+            <div class="row g-3">
+              <div class="col-lg-6">
+                <div class="small fw-bold text-info mb-1">Equipos Conectados Actualmente</div>
+                <div class="table-responsive" style="max-height:240px;">
+                  <table class="table table-dark table-sm align-middle mb-0">
+                    <thead><tr><th>Usuario</th><th>Rol</th><th>IP</th><th>Equipo</th><th>Expira</th><th></th></tr></thead>
+                    <tbody id="activeSessionsTable"><tr><td colspan="6" class="text-secondary">Cargando sesiones...</td></tr></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="col-lg-6">
+                <div class="small fw-bold text-warning mb-1">Historial de Logins por IP</div>
+                <div class="table-responsive" style="max-height:240px;">
+                  <table class="table table-dark table-sm align-middle mb-0">
+                    <thead><tr><th>Fecha</th><th>Correo</th><th>IP</th><th>Estado</th><th>Equipo</th></tr></thead>
+                    <tbody id="loginMonitorTable"><tr><td colspan="5" class="text-secondary">Cargando historial...</td></tr></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ep-card p-3 mb-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
               <h5 class="h6 fw-bold mb-0">Auditoría Inmutable (Hash-Chained SHA-256)</h5>
               <div class="d-flex gap-2">
                 <button class="btn btn-outline-light btn-sm" onclick="loadAuditLogs()">Recargar</button>
@@ -1794,7 +1825,7 @@
       if (tabName === "thermal") loadThermalBatches();
       if (tabName === "staff") loadCompanies();
       if (tabName === "providers") loadProvidersModule();
-      if (tabName === "team") { loadTeamUsers(); loadAuditLogs(); loadComplaints(); loadCheckInLogs(); }
+      if (tabName === "team") { loadTeamUsers(); loadAuditLogs(); loadComplaints(); loadCheckInLogs(); loadLoginMonitor(); }
       if (tabName === "payments") loadPaymentGatewayConfig();
       if (tabName === "smtp") loadEmailConfig();
     }
@@ -1972,11 +2003,11 @@
       setBtnLoading("btnLogin", true, "Ingresando...");
       try {
         const slug = document.getElementById("loginSlug").value.trim().toLowerCase();
-        const body = { tenant_slug: slug, email: document.getElementById("loginEmail").value.trim(), password: document.getElementById("loginPass").value };
+        const body = { tenant_slug: slug, email: document.getElementById("loginEmail").value.trim(), password: document.getElementById("loginPass").value, device_id: EP.getDeviceId() };
         const mfa = document.getElementById("loginMfa").value.trim();
         if (mfa) body.mfa_code = mfa;
         const res = await EP.api("/api/v1/auth/login", { method: "POST", auth: false, body: JSON.stringify(body) });
-        EP.saveSession(res.access_token, res.role, res.tenant_id, slug);
+        EP.saveSession(res.access_token, res.role, res.tenant_id, slug, res.refresh_token);
         EP.toast(`Sesión iniciada (${res.role}).`);
         refreshSession();
         switchTab("dashboard");
@@ -3665,6 +3696,61 @@
         const rows = await EP.api("/api/v1/auth/users");
         document.getElementById("usersTable").innerHTML = rows.map(u => `<tr><td>${EP.escapeHtml(u.full_name)}</td><td>${EP.escapeHtml(u.email)}</td><td><span class="badge text-bg-info">${u.role}</span></td></tr>`).join("");
       } catch {}
+    }
+
+    async function loadLoginMonitor() {
+      if (!EP.getSession().token) return;
+      const sessBody = document.getElementById("activeSessionsTable");
+      const logBody = document.getElementById("loginMonitorTable");
+      if (!sessBody || !logBody) return;
+      try {
+        const res = await EP.api("/api/v1/auth/login-monitor");
+        const sessions = res.active_sessions || [];
+        const logs = res.recent_logins || [];
+        const isAdmin = EP.getSession().role === "ADMIN";
+        sessBody.innerHTML = sessions.length
+          ? sessions.map(s => `
+            <tr>
+              <td class="small"><strong>${EP.escapeHtml(s.full_name)}</strong><br><span class="text-secondary">${EP.escapeHtml(s.email)}</span></td>
+              <td><span class="badge text-bg-secondary">${EP.escapeHtml(s.role)}</span></td>
+              <td class="mono small text-info">${EP.escapeHtml(s.ip_address)}</td>
+              <td class="mono small" title="${EP.escapeHtml(s.user_agent)}">${EP.escapeHtml((s.device_id || "").slice(0, 14))}</td>
+              <td class="small">${EP.formatDateTime(s.expires_at)}</td>
+              <td>${isAdmin ? `<button class="btn btn-outline-danger btn-sm py-0 px-2" onclick="revokeDeviceSession('${s.id}')" title="Desconectar equipo"><i class="bi bi-x-lg"></i></button>` : ""}</td>
+            </tr>
+          `).join("")
+          : `<tr><td colspan="6" class="text-secondary">Sin sesiones activas</td></tr>`;
+
+        const statusBadge = (st) => {
+          if (st === "SUCCESS") return `<span class="badge text-bg-success">OK</span>`;
+          if (st === "BLOCKED_DEVICE_LIMIT") return `<span class="badge text-bg-warning">LÍMITE 3 EQ</span>`;
+          if (st === "FAILED_PASSWORD") return `<span class="badge text-bg-danger">CLAVE ERR</span>`;
+          return `<span class="badge text-bg-secondary">${EP.escapeHtml(st)}</span>`;
+        };
+        logBody.innerHTML = logs.length
+          ? logs.map(l => `
+            <tr>
+              <td class="small">${EP.formatDateTime(l.created_at)}</td>
+              <td class="small">${EP.escapeHtml(l.email)}<br><span class="text-secondary">${EP.escapeHtml(l.role)}</span></td>
+              <td class="mono small text-info">${EP.escapeHtml(l.ip_address)}</td>
+              <td>${statusBadge(l.status)}</td>
+              <td class="mono small" title="${EP.escapeHtml(l.user_agent)}">${EP.escapeHtml((l.device_id || "").slice(0, 14))}</td>
+            </tr>
+          `).join("")
+          : `<tr><td colspan="5" class="text-secondary">Sin registros de login</td></tr>`;
+      } catch (e) {
+        sessBody.innerHTML = `<tr><td colspan="6" class="text-danger">${EP.escapeHtml(e.message)}</td></tr>`;
+      }
+    }
+
+    async function revokeDeviceSession(sessionId) {
+      try {
+        await EP.api(`/api/v1/auth/sessions/${sessionId}`, { method: "DELETE" });
+        EP.toast("Sesión de equipo desconectada.");
+        loadLoginMonitor();
+      } catch (e) {
+        EP.showMsg("loginMonitorMsg", "err", e.message);
+      }
     }
 
     async function loadAuditLogs() {

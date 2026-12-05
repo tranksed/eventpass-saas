@@ -1,15 +1,28 @@
 const EP = {
+  _refreshPromise: null,
+
+  getDeviceId() {
+    let did = localStorage.getItem("ep_device_id");
+    if (!did) {
+      did = "dev-" + (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+      localStorage.setItem("ep_device_id", did);
+    }
+    return did;
+  },
+
   getSession() {
     return {
       token: localStorage.getItem("ep_token") || "",
+      refreshToken: localStorage.getItem("ep_refresh_token") || "",
       role: localStorage.getItem("ep_role") || "",
       tenantId: localStorage.getItem("ep_tenant_id") || "",
       slug: localStorage.getItem("ep_tenant_slug") || "",
     };
   },
 
-  saveSession(token, role, tenantId, slug = "") {
+  saveSession(token, role, tenantId, slug = "", refreshToken = "") {
     localStorage.setItem("ep_token", token);
+    if (refreshToken) localStorage.setItem("ep_refresh_token", refreshToken);
     localStorage.setItem("ep_role", role);
     localStorage.setItem("ep_tenant_id", tenantId);
     if (slug) localStorage.setItem("ep_tenant_slug", slug);
@@ -17,12 +30,23 @@ const EP = {
 
   clearSession() {
     localStorage.removeItem("ep_token");
+    localStorage.removeItem("ep_refresh_token");
     localStorage.removeItem("ep_role");
     localStorage.removeItem("ep_tenant_id");
     localStorage.removeItem("ep_tenant_slug");
   },
 
-  logoutAndRedirect() {
+  async logoutAndRedirect() {
+    const rt = localStorage.getItem("ep_refresh_token") || "";
+    if (rt) {
+      try {
+        await fetch("/api/v1/auth/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: rt, device_id: this.getDeviceId() }),
+        });
+      } catch { /* ignore network errors during logout */ }
+    }
     this.clearSession();
     window.location.href = "/";
   },
@@ -191,6 +215,36 @@ const EP = {
     }
   },
 
+  async _tryRefreshSession() {
+    if (this._refreshPromise) return this._refreshPromise;
+    const sess = this.getSession();
+    if (!sess.refreshToken) return false;
+    this._refreshPromise = (async () => {
+      try {
+        const res = await fetch("/api/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            refresh_token: sess.refreshToken,
+            device_id: this.getDeviceId(),
+          }),
+        });
+        if (!res.ok) {
+          this.clearSession();
+          return false;
+        }
+        const data = await res.json();
+        this.saveSession(data.access_token, data.role, data.tenant_id, sess.slug, data.refresh_token);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this._refreshPromise = null;
+      }
+    })();
+    return this._refreshPromise;
+  },
+
   async api(url, opts = {}) {
     const sess = this.getSession();
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
@@ -198,6 +252,12 @@ const EP = {
       headers.Authorization = `Bearer ${sess.token}`;
     }
     const res = await fetch(url, { ...opts, headers });
+    if (res.status === 401 && opts.auth !== false && !opts._retried && url !== "/api/v1/auth/refresh" && url !== "/api/v1/auth/login") {
+      const refreshed = await this._tryRefreshSession();
+      if (refreshed) {
+        return this.api(url, { ...opts, _retried: true });
+      }
+    }
     const txt = await res.text();
     let data = null;
     try {
