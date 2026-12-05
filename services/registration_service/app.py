@@ -2119,6 +2119,9 @@ def create_registration_app(
             batch_entitlements["ENTRY"] = 1
         elif item.interaction_type and item.code != item.interaction_type:
             batch_entitlements[item.interaction_type] = 1
+        item_valid_date = (getattr(item, "valid_date", "") or "").strip()
+        if item_valid_date:
+            batch_entitlements[f"DAY_{item_valid_date}"] = 1
 
         for seq in range(payload.start_sequence, end_seq + 1):
             t_num = f"{batch.prefix}-{seq:04d}"
@@ -2136,6 +2139,7 @@ def create_registration_app(
                 order_id=None,
                 entitlements=batch_entitlements,
                 short_code=sec_code,
+                valid_day_scope=item_valid_date or None,
             )
             pt = PhysicalTicket(
                 id=ticket_id,

@@ -388,12 +388,28 @@
             ? `<span class="badge text-bg-danger px-3 py-2 fs-6 text-wrap text-start"><i class="bi bi-exclamation-octagon me-1"></i>YA CANJEADA PREVIAMENTE</span>`
             : `<span class="badge text-bg-warning px-3 py-2 fs-6 text-wrap text-start"><i class="bi bi-shield-x me-1"></i>ESTADO: ${EP.escapeHtml(res.status)}</span>`;
 
-          const entitlementsHtml = Object.entries(res.entitlements || {}).map(([k, qty]) => {
-            const used = (res.redeemed && res.redeemed[k]) || 0;
-            const rem = Math.max(0, qty - used);
-            const badgeClass = rem > 0 ? "text-bg-info" : "text-bg-secondary";
-            return `<span class="badge ${badgeClass} me-1 mb-1">${EP.escapeHtml(k)}: ${rem} disp. (${used}/${qty})</span>`;
-          }).join("");
+          const entitlementsHtml = Object.entries(res.entitlements || {})
+            .filter(([k]) => !k.startsWith("DAY_"))
+            .map(([k, qty]) => {
+              const used = (res.redeemed && res.redeemed[k]) || 0;
+              const rem = Math.max(0, qty - used);
+              const badgeClass = rem > 0 ? "text-bg-info" : "text-bg-secondary";
+              return `<span class="badge ${badgeClass} me-1 mb-1">${EP.escapeHtml(k)}: ${rem} disp. (${used}/${qty})</span>`;
+            }).join("");
+
+          const expFmt = res.expires_at ? EP.formatDateTime(res.expires_at) : "";
+          const validityBannerHtml = res.valid_day_scope
+            ? `<div class="mt-2 d-flex flex-wrap gap-2">
+                 <span class="badge text-bg-warning text-dark fs-6 px-3 py-1 fw-bold shadow-sm text-wrap text-start">
+                   <i class="bi bi-calendar-check me-1"></i>VÁLIDO PARA: ${EP.escapeHtml(res.valid_day_scope.toUpperCase())}
+                 </span>
+                 ${expFmt ? `<span class="badge text-bg-dark border border-info text-info px-2 py-1"><i class="bi bi-hourglass-split me-1"></i>Hasta: ${EP.escapeHtml(expFmt)}</span>` : ""}
+               </div>`
+            : (expFmt ? `<div class="mt-2">
+                 <span class="badge text-bg-dark border border-info text-info px-3 py-1 fw-semibold">
+                   <i class="bi bi-calendar-event me-1"></i>Disponible hasta: ${EP.escapeHtml(expFmt)}
+                 </span>
+               </div>` : "");
 
           previewCard.innerHTML = `
             <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 border-bottom border-secondary pb-2">
@@ -404,13 +420,7 @@
               <div class="text-secondary small">Titular / Identificación:</div>
               <div class="h5 fw-bold text-white mb-0">${EP.escapeHtml(res.display_name)} <span class="badge text-bg-dark border border-secondary text-secondary ms-1">DNI: ****${EP.escapeHtml(res.dni_last4)}</span></div>
               <div class="small text-info">${EP.escapeHtml(res.holder_type)}${res.company_label ? ` · <span class="text-white">${EP.escapeHtml(res.company_label)}</span>` : ""}</div>
-              ${res.valid_day_scope ? `
-                <div class="mt-2">
-                  <span class="badge text-bg-warning text-dark fs-6 px-3 py-1 fw-bold shadow-sm text-wrap text-start">
-                    <i class="bi bi-calendar-check me-1"></i>DÍA AUTORIZADO: ${EP.escapeHtml(res.valid_day_scope.toUpperCase())}
-                  </span>
-                </div>
-              ` : ""}
+              ${validityBannerHtml}
             </div>
             <div class="mb-3">
               <div class="text-secondary small mb-1">Beneficios / Accesos de la Credencial:</div>
@@ -427,7 +437,7 @@
                 </button>
               ` : `
                 <button class="btn btn-danger w-100 fw-bold py-2" disabled>
-                  <i class="bi bi-slash-circle me-2"></i>NO SE PUEDE CANJEAR NUEVAMENTE
+                  <i class="bi bi-slash-circle me-2"></i>${res.is_already_redeemed ? "NO SE PUEDE CANJEAR NUEVAMENTE" : "NO HABILITADO / FUERA DE FECHA"}
                 </button>
               `}
               <button class="btn btn-outline-secondary w-100 mt-2" onclick="cancelPreview()">

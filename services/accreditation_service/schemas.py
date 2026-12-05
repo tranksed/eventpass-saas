@@ -105,6 +105,7 @@ class CredentialLookupResponse(BaseModel):
     last_scanned_at: str | None = None
     last_gate_id: str | None = None
     item_name: str | None = None
+    expires_at: str | None = None
 
 
 class CheckInResponse(BaseModel):

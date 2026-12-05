@@ -1193,6 +1193,7 @@ def create_accreditation_app(
             day_keys = sorted(k[4:] for k in entitlements if k.startswith("DAY_"))
             today_iso = _today_iso_in_tz("America/Lima")
             date_ok = (not day_keys) or (today_iso in day_keys)
+            is_expired = bool(cred.expires_at and _as_utc(cred.expires_at) <= datetime.now(timezone.utc))
             is_already_redeemed = any(
                 int(v) >= int(entitlements.get(k, 1))
                 for k, v in redeemed.items()
@@ -1203,10 +1204,16 @@ def create_accreditation_app(
                 for k, qty in entitlements.items()
                 if not k.startswith("DAY_")
             )
-            can_redeem = (cred.status == "ACTIVE") and date_ok and has_remaining
-            eff_status = cred.status if date_ok else f"NO VÁLIDO HOY ({today_iso}) · Válido: {', '.join(day_keys)}"
+            can_redeem = (cred.status == "ACTIVE") and date_ok and (not is_expired) and has_remaining
+            if is_expired:
+                eff_status = "CREDENCIAL VENCIDA (EXPIRADA)"
+            elif not date_ok:
+                eff_status = f"VENCIDA / NO VÁLIDA HOY ({today_iso}) · Válida solo: {', '.join(day_keys)}"
+            else:
+                eff_status = cred.status
 
         display_short_code = cred.short_code or f"EP-{cred.id[:8].upper()}"
+        eff_day_scope = cred.valid_day_scope or (", ".join(sorted(k[4:] for k in entitlements if k.startswith("DAY_"))) or None)
 
         return CredentialLookupResponse(
             found=True,
@@ -1217,7 +1224,7 @@ def create_accreditation_app(
             dni_last4=cred.dni_last4,
             holder_type=cred.holder_type,
             company_label=cred.company_label,
-            valid_day_scope=cred.valid_day_scope,
+            valid_day_scope=eff_day_scope,
             status=eff_status,
             entitlements=entitlements,
             redeemed=redeemed,
@@ -1225,6 +1232,7 @@ def create_accreditation_app(
             can_redeem=can_redeem,
             last_scanned_at=_as_utc(last_log.scanned_at).isoformat() if last_log else None,
             last_gate_id=last_log.gate_id if last_log else None,
+            expires_at=_as_utc(cred.expires_at).isoformat() if cred.expires_at else None,
         )
 
     @app.post("/api/v1/accreditation/check-in", response_model=CheckInResponse)
@@ -1289,6 +1297,8 @@ def create_accreditation_app(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credential not found.")
             if cred.status != "ACTIVE":
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Credential is {cred.status}.")
+            if cred.expires_at and _as_utc(cred.expires_at) <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Credencial vencida: superó su fecha límite de uso.")
 
             entitlements: dict[str, int] = json.loads(cred.entitlements_json)
             redeemed: dict[str, int] = json.loads(cred.redeemed_json)
