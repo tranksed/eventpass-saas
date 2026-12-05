@@ -9,12 +9,24 @@
   <link rel="stylesheet" href="/static/shared.css?v=3" />
   <style>
     @media print {
+      @page {
+        margin: 0mm !important;
+        size: auto;
+      }
+      html, body {
+        height: auto !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #fff !important;
+        overflow: visible !important;
+      }
+      body > *:not(#thermalPrintArea) { display: none !important; }
       body * { visibility: hidden !important; }
       #thermalPrintArea, #thermalPrintArea * { visibility: visible !important; }
       #thermalPrintArea {
-        position: absolute !important;
-        left: 0 !important;
-        top: 0 !important;
+        display: block !important;
+        position: static !important;
         width: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
@@ -22,15 +34,17 @@
         color: black !important;
       }
       .thermal-ticket-print {
-        page-break-after: always;
-        break-after: page;
         margin: 0 auto;
-        padding: 8px 4px 16px 4px;
-        border-bottom: 2px dashed #000;
+        padding: 4px 4px 10px 4px;
+        border-bottom: 1px dashed #000;
         font-family: 'Courier New', Courier, monospace;
         color: #000 !important;
         background: #fff !important;
         text-align: center;
+      }
+      .thermal-ticket-print:not(:last-child) {
+        page-break-after: always;
+        break-after: page;
       }
       .thermal-ticket-print.w-80 { width: 74mm; max-width: 74mm; }
       .thermal-ticket-print.w-58 { width: 49mm; max-width: 49mm; }
@@ -3506,6 +3520,13 @@
         const printWidthClass = is80 ? "w-80" : "w-58";
         const previewQrSize = is80 ? "220px" : "175px";
         const printQrSize = is80 ? "56mm" : "43mm";
+        let pageStyle = document.getElementById("thermalPageSizeStyle");
+        if (!pageStyle) {
+          pageStyle = document.createElement("style");
+          pageStyle.id = "thermalPageSizeStyle";
+          document.head.appendChild(pageStyle);
+        }
+        pageStyle.textContent = `@media print { @page { size: ${is80 ? "80mm" : "58mm"} auto; margin: 0mm !important; } }`;
         const priceStr = `S/ ${(batch.price_cents / 100).toFixed(2)}`;
         const dateStr = batch.starts_at ? new Date(batch.starts_at).toLocaleString() : "";
 
