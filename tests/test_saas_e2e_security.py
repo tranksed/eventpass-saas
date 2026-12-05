@@ -1108,6 +1108,11 @@ async def test_device_limit_24h_session_and_ip_login_monitor(saas_cluster):
     assert r_same.status_code == 200, r_same.text
     val_tokens["dev-1"] = r_same.json()
 
+    # Validator can list its own tenant's events for the scanner dropdown
+    reg = saas_cluster["reg"]
+    val_events_res = await reg.get("/api/v1/registration/events", headers=_bearer(val_tokens["dev-1"]["access_token"]))
+    assert val_events_res.status_code == 200, val_events_res.text
+
     # 5. 4th device is blocked with 403
     r4 = await auth.post(
         "/api/v1/auth/login",

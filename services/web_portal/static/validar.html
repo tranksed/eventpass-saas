@@ -283,7 +283,13 @@
 
     async function loadEvents() {
       try {
-        const events = await EP.api("/api/v1/registration/public/events", { auth: false });
+        const sess = EP.getSession();
+        let events = [];
+        if (sess.token) {
+          events = await EP.api("/api/v1/registration/events");
+        } else {
+          events = await EP.api("/api/v1/registration/public/events", { auth: false });
+        }
         const sel = document.getElementById("valEventSelect");
         const prev = sel.value;
         sel.innerHTML = events.map(e => `<option value="${e.id}">${EP.escapeHtml(e.name)}</option>`).join("");

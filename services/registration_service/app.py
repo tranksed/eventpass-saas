@@ -271,6 +271,9 @@ def create_registration_app(
     require_admin_or_supervisor = make_role_dependency(
         lambda: jwt_pub_key, Role.SUPERADMIN, Role.ADMIN, Role.SUPERVISOR
     )
+    require_any_staff = make_role_dependency(
+        lambda: jwt_pub_key, Role.SUPERADMIN, Role.ADMIN, Role.SUPERVISOR, Role.VALIDATOR
+    )
     require_superadmin = make_role_dependency(lambda: jwt_pub_key, Role.SUPERADMIN)
     require_admin_or_superadmin = make_role_dependency(lambda: jwt_pub_key, Role.SUPERADMIN, Role.ADMIN)
     require_internal = make_internal_service_dependency(lambda: cfg.internal_service_token)
@@ -695,7 +698,7 @@ def create_registration_app(
 
     @app.get("/api/v1/registration/events", response_model=list[EventResponse])
     async def list_tenant_events(
-        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        actor: CurrentActor = Depends(require_any_staff),
         db: AsyncSession = Depends(get_db),
     ) -> list[EventResponse]:
         if actor.role == Role.SUPERADMIN:
