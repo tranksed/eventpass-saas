@@ -319,7 +319,7 @@ def create_registration_app(
             "valid_day_scope": valid_day_scope,
             "short_code": short_code,
             "entitlements": entitlements,
-            "expires_at": _as_utc(event.ends_at).isoformat(),
+            "expires_at": max(_as_utc(event.ends_at), datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
         }
         headers = {"X-Internal-Service-Token": cfg.internal_service_token}
         if accreditation_client_factory is not None:

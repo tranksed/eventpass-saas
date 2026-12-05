@@ -228,3 +228,10 @@ class ProviderAccreditationItem(BaseModel):
     checked_in_dates: list[str] = Field(default_factory=list)
     synced_at: datetime | None = None
 
+
+class UpdateEventCredentialsValidityRequest(StrictModel):
+    expires_at: datetime
+    valid_day_scope: str | None = Field(default=None, max_length=160)
+    clear_day_restrictions: bool = True
+    holder_type: str = Field(default="PARTICIPANT", pattern="^(PARTICIPANT|STAFF|ALL)$")
+

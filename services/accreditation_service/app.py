@@ -57,6 +57,7 @@ from services.accreditation_service.schemas import (
     RegisterStaffByInviteRequest,
     StaffCredentialResponse,
     UpdateCompanyQuotaRequest,
+    UpdateEventCredentialsValidityRequest,
 )
 from shared_kernel.audit_client import AuditClient
 from shared_kernel.crypto import (
@@ -1127,8 +1128,9 @@ def create_accreditation_app(
         if "." in raw_code:
             try:
                 claims = verify_qr_credential(raw_code, qr_pub_key)
-            except jwt.ExpiredSignatureError as exc:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="El código QR ha expirado.") from exc
+            except jwt.ExpiredSignatureError:
+                # Signature still verified; DB cred.expires_at decides validity (allows extending printed QRs)
+                claims = jwt.decode(raw_code, qr_pub_key, algorithms=["EdDSA"], options={"verify_exp": False})
             except jwt.InvalidTokenError as exc:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Firma de código QR inválida.") from exc
 
@@ -1249,8 +1251,8 @@ def create_accreditation_app(
         if "." in token_or_code:
             try:
                 claims = verify_qr_credential(token_or_code, qr_pub_key)
-            except jwt.ExpiredSignatureError as exc:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="QR credential expired.") from exc
+            except jwt.ExpiredSignatureError:
+                claims = jwt.decode(token_or_code, qr_pub_key, algorithms=["EdDSA"], options={"verify_exp": False})
             except jwt.InvalidTokenError as exc:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid QR signature.") from exc
 
@@ -2338,6 +2340,62 @@ def create_accreditation_app(
             metadata={"target_date": target_date, "reset_count": reset_count},
         )
         return {"ok": True, "target_date": target_date, "reset_count": reset_count}
+
+    @app.post("/api/v1/accreditation/events/{event_id}/credentials/update-validity")
+    async def update_event_credentials_validity(
+        event_id: str,
+        payload: UpdateEventCredentialsValidityRequest,
+        actor: CurrentActor = Depends(require_admin_or_supervisor),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Extend or update validity dates for all issued QRs/codes in an event without reprinting."""
+        q = select(Credential).where(Credential.event_id == event_id)
+        if actor.role != Role.SUPERADMIN:
+            q = q.where(Credential.tenant_id == actor.tenant_id)
+        if payload.holder_type == "PARTICIPANT":
+            q = q.where(Credential.holder_type == "PARTICIPANT")
+        elif payload.holder_type == "STAFF":
+            q = q.where(Credential.holder_type == "STAFF")
+        else:
+            q = q.where(Credential.holder_type.in_(["PARTICIPANT", "STAFF"]))
+
+        creds = list(await db.scalars(q))
+        new_exp = _as_utc(payload.expires_at)
+        day_scope = (payload.valid_day_scope or "").strip()
+        updated_count = 0
+
+        for c in creds:
+            c.expires_at = new_exp
+            ent = json.loads(c.entitlements_json or "{}")
+            changed_ent = False
+            if payload.clear_day_restrictions:
+                cleaned = {k: v for k, v in ent.items() if not k.startswith("DAY_")}
+                if len(cleaned) != len(ent):
+                    ent = cleaned
+                    changed_ent = True
+                c.valid_day_scope = None
+            elif day_scope:
+                cleaned = {k: v for k, v in ent.items() if not k.startswith("DAY_")}
+                cleaned[f"DAY_{day_scope}"] = 1
+                ent = cleaned
+                changed_ent = True
+                c.valid_day_scope = day_scope
+            if changed_ent:
+                c.entitlements_json = json.dumps(ent)
+            updated_count += 1
+
+        await db.commit()
+        await audit.record(
+            tenant_id=actor.tenant_id,
+            service=cfg.service_name,
+            action="CREDENTIALS_VALIDITY_UPDATED",
+            actor_id=actor.user_id,
+            actor_role=actor.role.value,
+            resource_type="event",
+            resource_id=event_id,
+            metadata={"updated_count": updated_count, "expires_at": new_exp.isoformat()},
+        )
+        return {"ok": True, "updated_count": updated_count, "expires_at": new_exp.isoformat()}
 
     async def _reset_event_sales_credentials(db: AsyncSession, event_id: str) -> dict[str, int]:
         """Delete PARTICIPANT (sales/tickets/physical/guestlist/bulk) and REVOKED credentials and their check-in logs."""

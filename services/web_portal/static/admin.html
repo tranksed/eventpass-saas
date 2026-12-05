@@ -754,7 +754,12 @@
               <h2 class="h4 fw-bold mb-0"><i class="bi bi-printer text-warning me-2"></i>Impresión Térmica & Emisión de Tickets Físicos</h2>
               <small class="text-secondary">Genera lotes masivos numerados con QR Ed25519 para taquilla física e impresión en rollos térmicos de 80mm y 58mm.</small>
             </div>
-            <button class="btn btn-outline-light btn-sm" onclick="loadThermalBatches()"><i class="bi bi-arrow-clockwise me-1"></i>Actualizar</button>
+            <div class="d-flex gap-2 flex-wrap">
+              <button class="btn btn-outline-info btn-sm" onclick="openBulkValidityModal()">
+                <i class="bi bi-calendar-check me-1"></i>Activar / Extender Fecha a Todos los QRs
+              </button>
+              <button class="btn btn-outline-light btn-sm" onclick="loadThermalBatches()"><i class="bi bi-arrow-clockwise me-1"></i>Actualizar</button>
+            </div>
           </div>
 
           <div class="row g-3 mb-3">
@@ -1779,6 +1784,46 @@
             <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
             <button type="submit" id="btnSubmitDupItem" class="btn btn-info btn-sm fw-semibold text-dark">
               <i class="bi bi-copy me-1"></i>Crear Duplicado
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Activar / Extender Fecha de Todos los QRs (Sin Reimprimir) -->
+  <div class="modal fade" id="modalBulkValidity" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content bg-dark text-light border-info">
+        <div class="modal-header border-secondary-subtle py-2">
+          <h6 class="modal-title fw-bold"><i class="bi bi-calendar-check text-info me-2"></i>Activar / Extender Fecha de Todos los QRs</h6>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <form onsubmit="event.preventDefault(); submitBulkValidity();">
+          <div class="modal-body">
+            <div class="alert alert-info py-2 px-3 small mb-3">
+              <i class="bi bi-info-circle me-1"></i>Actualiza la vigencia de <strong>todos los QRs y códigos ya impresos o emitidos</strong> de este evento <strong>sin modificar ni reimprimir ningún QR</strong>.
+            </div>
+            <div class="mb-2">
+              <label class="form-label small fw-bold">Válido hasta (Fecha y Hora Límite) *</label>
+              <input id="bulkValidUntil" type="datetime-local" class="form-control form-control-sm" required />
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" id="bulkClearDayRestrictions" checked onchange="document.getElementById('bulkValidDayWrap').classList.toggle('d-none', this.checked)" />
+              <label class="form-check-label small" for="bulkClearDayRestrictions">
+                Habilitar para cualquier día hasta la fecha límite (quitar restricción de un solo día)
+              </label>
+            </div>
+            <div class="mb-2 d-none" id="bulkValidDayWrap">
+              <label class="form-label small">O restringir únicamente a este día:</label>
+              <input id="bulkValidDay" type="date" class="form-control form-control-sm" />
+            </div>
+            <div id="bulkValidityMsg" class="mt-2"></div>
+          </div>
+          <div class="modal-footer border-secondary-subtle py-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+            <button type="submit" id="btnSubmitBulkValidity" class="btn btn-info btn-sm fw-bold text-dark">
+              <i class="bi bi-check2-circle me-1"></i>Activar Fecha en Todos los QRs
             </button>
           </div>
         </form>
@@ -3553,6 +3598,47 @@
           }
         }
       } catch (e) { EP.showMsg("globalAlert", "err", e.message); }
+    }
+
+    function openBulkValidityModal() {
+      const eid = currentEventId();
+      if (!eid) return EP.toast("Selecciona un evento primero.", "warn");
+      const dt = new Date(Date.now() + 7 * 86400 * 1000);
+      dt.setHours(23, 59, 0, 0);
+      const localIso = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      document.getElementById("bulkValidUntil").value = localIso;
+      document.getElementById("bulkClearDayRestrictions").checked = true;
+      document.getElementById("bulkValidDayWrap").classList.add("d-none");
+      document.getElementById("bulkValidDay").value = "";
+      document.getElementById("bulkValidityMsg").innerHTML = "";
+      openModal("modalBulkValidity");
+    }
+
+    async function submitBulkValidity() {
+      const eid = currentEventId();
+      if (!eid) return;
+      const valUntil = document.getElementById("bulkValidUntil").value;
+      if (!valUntil) return EP.showMsg("bulkValidityMsg", "err", "Selecciona la fecha límite.");
+      const clearDays = document.getElementById("bulkClearDayRestrictions").checked;
+      const validDay = clearDays ? null : (document.getElementById("bulkValidDay").value || null);
+      setBtnLoading("btnSubmitBulkValidity", true, "Actualizando...");
+      try {
+        const res = await EP.api(`/api/v1/accreditation/events/${eid}/credentials/update-validity`, {
+          method: "POST",
+          body: JSON.stringify({
+            expires_at: new Date(valUntil).toISOString(),
+            clear_day_restrictions: clearDays,
+            valid_day_scope: validDay,
+            holder_type: "PARTICIPANT",
+          }),
+        });
+        EP.toast(`Fecha activada en ${res.updated_count} QRs/códigos sin modificar los impresos.`);
+        closeModal("modalBulkValidity");
+      } catch (e) {
+        EP.showMsg("bulkValidityMsg", "err", e.message);
+      } finally {
+        setBtnLoading("btnSubmitBulkValidity", false);
+      }
     }
 
     async function deleteThermalBatch(batchId) {
