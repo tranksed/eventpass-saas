@@ -787,6 +787,13 @@ async def test_rrpp_codes_guest_list_bulk_metrics_and_complaints(saas_cluster):
     assert comp_list.status_code == 200
     assert len(comp_list.json()) == 1
 
+    # 6. Consolidated Tickets Monitor across orders, RR.PP. courtesy codes & guest list
+    mon_res = await reg.get(f"/api/v1/registration/events/{event_id}/tickets-monitor", headers=_bearer(admin_token))
+    assert mon_res.status_code == 200, mon_res.text
+    mon_data = mon_res.json()
+    assert mon_data["summary"]["by_channel"]["CORTESIAS_RRPP"]["total"] >= 1
+    assert mon_data["summary"]["by_channel"]["GUEST_LIST"]["total"] >= 1
+
 
 async def test_superadmin_platform_control_and_impersonation(saas_cluster):
     """Verify SuperAdmin setup/login, tenant provisioning, suspend/reactivate, impersonation to create event, and global overviews."""

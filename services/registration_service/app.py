@@ -3736,11 +3736,16 @@ def create_registration_app(
         for cc in courtesy_codes:
             prom = promoters_map.get(cc.promoter_id)
             prom_label = f"RR.PP. ({prom.name})" if prom else "Cortesía Directa"
-            is_scanned = (cc.status == "REDEEMED")
-            holder_label = f"Canjeado: {cc.redeemed_by_name}" if cc.redeemed_by_name else f"Código Cortesía ({cc.code})"
-            holder_id = cc.redeemed_by_dni_last4 or "----"
-            ci = item_code_map.get(cc.item_code)
-            item_label = ci.name if ci else cc.item_code
+            scan_info = scan_status.get(cc.credential_id or "", {}) if cc.credential_id else {}
+            is_code_redeemed = (cc.status == "REDEEMED")
+            is_scanned = bool(scan_info.get("is_redeemed", False)) or is_code_redeemed
+            holder_label = (
+                scan_info.get("display_name")
+                or (f"Canjeado ({cc.code})" if is_code_redeemed else f"Código Cortesía ({cc.code})")
+            )
+            holder_id = scan_info.get("dni_last4") or "----"
+            ci = catalog_items.get(cc.catalog_item_id)
+            item_label = ci.name if ci else "Cortesía"
 
             all_tickets.append(
                 {
@@ -3752,12 +3757,12 @@ def create_registration_app(
                     "holder_id": holder_id,
                     "item_name": item_label,
                     "item_type": "ENTRY",
-                    "short_code": cc.code,
+                    "short_code": scan_info.get("short_code") or cc.code,
                     "issue_status": cc.status,
                     "is_redeemed": is_scanned,
-                    "scan_status_label": "CANJEADO" if is_scanned else ("ACTIVO" if cc.status == "ACTIVE" else "EXPIRADO"),
-                    "scanned_at": _as_utc(cc.redeemed_at).isoformat() if cc.redeemed_at else None,
-                    "gate_id": "ONLINE_REDEMPTION" if is_scanned else None,
+                    "scan_status_label": "CANJEADO" if is_scanned else ("DISPONIBLE" if cc.status == "AVAILABLE" else cc.status),
+                    "scanned_at": scan_info.get("scanned_at") or (_as_utc(cc.redeemed_at).isoformat() if cc.redeemed_at else None),
+                    "gate_id": scan_info.get("gate_id") or ("ONLINE_REDEMPTION" if is_code_redeemed else None),
                     "created_at": _as_utc(cc.created_at).isoformat(),
                     "valid_day_scope": getattr(cc, "valid_day", None),
                     "qr_token": "",
@@ -3804,16 +3809,18 @@ def create_registration_app(
             scan_info = scan_status.get(g.credential_id or "", {}) if g.credential_id else {}
             is_scanned = bool(scan_info.get("is_redeemed", False))
             short_code = scan_info.get("short_code") or (f"GST-{g.id[:8].upper()}" if g.credential_id else "PENDIENTE")
+            ci = catalog_items.get(g.catalog_item_id)
+            aff_label = (getattr(g, "note", "") or "").strip() or (ci.name if ci else "VIP")
 
             all_tickets.append(
                 {
                     "id": f"gst_{g.id}",
                     "channel": "GUEST_LIST",
-                    "channel_label": f"Guest List ({g.affiliation})",
+                    "channel_label": f"Guest List ({aff_label})",
                     "channel_badge": "secondary",
-                    "holder_name": g.full_name,
+                    "holder_name": g.display_name,
                     "holder_id": g.dni_last4,
-                    "item_name": f"Invitado VIP ({g.affiliation})",
+                    "item_name": f"Invitado VIP ({aff_label})",
                     "item_type": "VIP",
                     "short_code": short_code,
                     "issue_status": g.status,
