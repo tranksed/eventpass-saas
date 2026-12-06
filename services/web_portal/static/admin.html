@@ -497,6 +497,26 @@
                   </div>
                   <button class="btn btn-outline-info btn-sm py-0" type="button" onclick="loadItemsOnly()"><i class="bi bi-arrow-repeat me-1"></i>Refrescar</button>
                 </div>
+                <div class="row g-2 mb-2">
+                  <div class="col-sm-4">
+                    <input id="itemsSearchInput" class="form-control form-control-sm" placeholder="Buscar nombre, artista o código..." oninput="renderItemsTable(cachedEventItems)" />
+                  </div>
+                  <div class="col-sm-4">
+                    <select id="itemsDateFilter" class="form-select form-select-sm" onchange="renderItemsTable(cachedEventItems)">
+                      <option value="ALL">📅 Todas las fechas</option>
+                      <option value="NO_DATE">Sin fecha fija (Todos los días)</option>
+                    </select>
+                  </div>
+                  <div class="col-sm-4">
+                    <select id="itemsSortSelect" class="form-select form-select-sm" onchange="renderItemsTable(cachedEventItems)">
+                      <option value="NAME_ASC">🔤 Orden: Nombre (A → Z)</option>
+                      <option value="NAME_DESC">🔤 Orden: Nombre (Z → A)</option>
+                      <option value="ARTIST_ASC">⭐ Orden: Artista (A → Z)</option>
+                      <option value="DATE_ASC">📅 Orden: Fecha Válida</option>
+                      <option value="STOCK_DESC">📦 Orden: Mayor Stock</option>
+                    </select>
+                  </div>
+                </div>
                 <div class="table-responsive">
                   <table class="table table-dark table-sm align-middle mb-0">
                     <thead>
@@ -2321,10 +2341,49 @@
         dl.innerHTML = uniqueArtists.map(a => `<option value="${EP.escapeHtml(a)}"></option>`).join("");
       }
 
+      const dateSel = document.getElementById("itemsDateFilter");
+      if (dateSel) {
+        const prevDate = dateSel.value || "ALL";
+        const uniqueDates = Array.from(new Set(cachedEventItems.map(i => (i.valid_date || "").trim()).filter(Boolean))).sort();
+        dateSel.innerHTML = `<option value="ALL">📅 Todas las fechas (${cachedEventItems.length})</option>`
+          + `<option value="NO_DATE">Sin fecha fija (Todos los días)</option>`
+          + uniqueDates.map(d => `<option value="${EP.escapeHtml(d)}">📅 ${EP.escapeHtml(d)}</option>`).join("");
+        if (Array.from(dateSel.options).some(o => o.value === prevDate)) {
+          dateSel.value = prevDate;
+        }
+      }
+
+      const needle = (document.getElementById("itemsSearchInput")?.value || "").trim().toLowerCase();
+      const dateFilter = document.getElementById("itemsDateFilter")?.value || "ALL";
+      const sortMode = document.getElementById("itemsSortSelect")?.value || "NAME_ASC";
+
       const filtered = cachedEventItems.filter(i => {
-        if (currentItemsFilter === "ENTRY") return i.item_type === "ENTRY";
-        if (currentItemsFilter === "INTERACTION") return i.item_type === "INTERACTION";
+        if (currentItemsFilter === "ENTRY" && i.item_type !== "ENTRY") return false;
+        if (currentItemsFilter === "INTERACTION" && i.item_type !== "INTERACTION") return false;
+        const vd = (i.valid_date || "").trim();
+        if (dateFilter === "NO_DATE" && vd !== "") return false;
+        if (dateFilter !== "ALL" && dateFilter !== "NO_DATE" && vd !== dateFilter) return false;
+        if (needle) {
+          const hay = `${i.code} ${i.name} ${i.artist_name || ""} ${i.interaction_type || ""} ${vd}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
         return true;
+      });
+
+      filtered.sort((a, b) => {
+        if (sortMode === "NAME_DESC") return (b.name || "").localeCompare(a.name || "", "es", { sensitivity: "base" });
+        if (sortMode === "ARTIST_ASC") {
+          const artA = (a.artist_name || "zzz_" + (a.name || "")).trim();
+          const artB = (b.artist_name || "zzz_" + (b.name || "")).trim();
+          return artA.localeCompare(artB, "es", { sensitivity: "base" }) || (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" });
+        }
+        if (sortMode === "DATE_ASC") {
+          const dA = (a.valid_date || "9999-12-31");
+          const dB = (b.valid_date || "9999-12-31");
+          return dA.localeCompare(dB) || (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" });
+        }
+        if (sortMode === "STOCK_DESC") return (b.stock_available || 0) - (a.stock_available || 0);
+        return (a.name || "").localeCompare(b.name || "", "es", { sensitivity: "base" });
       });
 
       document.getElementById("eventItemsTable").innerHTML = filtered.length
